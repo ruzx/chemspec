@@ -1,7 +1,7 @@
 {
     "id": "chemspec",
     "name": "ChemSpec",
-    "version": "1.0.2",
+    "version": "1.0.3",
     "minAppVersion": "1.0.0",
     "description": "An interactive, offline viewer for NMR, FT-IR, and analytical chemistry spectra directly inside your electronic lab notebook.",
     "author": "Ruzal Sitdikov",

@@ -1,4 +1,4 @@
-import { App, Plugin, PluginSettingTab, Setting, normalizePath, Notice, ItemView, WorkspaceLeaf, FileView, TFile, Menu } from 'obsidian';
+import { App, Plugin, PluginSettingTab, Setting, normalizePath, Notice, ItemView, WorkspaceLeaf, FileView, TFile, Menu, DataAdapter } from 'obsidian';
 
 interface ChemSpecSettings {
     canvasHeight: number;
@@ -59,21 +59,54 @@ interface UserIntegral {
     startPpm: number; endPpm: number; lIdx: number; rIdx: number; sum: number; norm: number;
 }
 
+interface SpecData {
+    type: string;
+    title?: string;
+    nucleus?: string;
+    solvent?: string;
+    sf?: number;
+    sw_p?: number;
+    offset?: number;
+    rawPpms?: Float64Array;
+    intensities?: Float64Array;
+    pointsToRead?: number;
+    maxInt?: number;
+    minInt?: number;
+    xs?: Float64Array;
+    ys?: Float64Array;
+    npoints?: number;
+}
+
+interface SavedState {
+    ppmShift?: number;
+    multiplets?: UserMultiplet[];
+    integrals?: UserIntegral[];
+    peaks?: number[];
+    viewOffsetPpm?: number;
+    viewWidthPpm?: number;
+    yScale?: number;
+    baselineOffset?: number;
+    phase0?: number;
+    phase1?: number;
+    baselineFlattened?: boolean;
+}
+
 export default class ChemSpecPlugin extends Plugin {
     settings!: ChemSpecSettings;
+    observer: MutationObserver | null = null;
 
     async onload() {
         await this.loadSettings();
         this.addSettingTab(new ChemSpecSettingTab(this.app, this));
 
         this.registerView(VIEW_TYPE_CHEMSPEC_APP, (leaf) => new ChemSpecStandaloneView(leaf, this));
-        this.addRibbonIcon('activity', 'Open ChemSpec Viewer', () => this.activateAppView());
+        this.addRibbonIcon('activity', 'Open ChemSpec Viewer', () => { void this.activateAppView(); });
 
         this.registerView(VIEW_TYPE_CHEMSPEC_FILE, (leaf) => new ChemSpecFileEmbedView(leaf, this));
         this.registerExtensions(['nmr', 'jdx', 'jcamp', 'csv', 'txt'], VIEW_TYPE_CHEMSPEC_FILE);
 
         this.app.workspace.onLayoutReady(() => {
-            const observer = new MutationObserver((mutations) => {
+            this.observer = new MutationObserver((mutations) => {
                 mutations.forEach(m => {
                     m.addedNodes.forEach(node => {
                         if (node.nodeType === Node.ELEMENT_NODE) {
@@ -84,56 +117,66 @@ export default class ChemSpecPlugin extends Plugin {
                     });
                 });
             });
-            observer.observe(document.body, { childList: true, subtree: true });
+            this.observer.observe(document.body, { childList: true, subtree: true });
             document.querySelectorAll('.internal-embed').forEach(e => this.checkAndInjectEmbed(e as HTMLElement));
         });
 
-        this.registerMarkdownCodeBlockProcessor("nmr", async (source, el, ctx) => {
+        this.registerMarkdownCodeBlockProcessor("nmr", (source, el, ctx) => {
             const lines = source.trim().split('\n').filter(l => l.trim().length > 0);
             if (lines.length === 0) return;
             for (const query of lines) {
-                const container = this.createEmptyCardContainer();
-                el.appendChild(container);
+                const container = this.createEmptyCardContainer(el);
                 const status = container.createDiv({ text: `Loading "${query}"...`, cls: "color-text-muted" });
-                status.style.padding = "15px";
-                try {
-                    await this.resolveAndRenderSpectrum(query.trim(), container, status);
-                } catch (error) {
-                    status.setText(`Error: ${error}`);
-                    status.style.color = "var(--text-error)";
-                }
+                status.setCssStyles({ padding: "15px" });
+                
+                void (async () => {
+                    try {
+                        await this.resolveAndRenderSpectrum(query.trim(), container, status);
+                    } catch (error) {
+                        status.setText(`Error: ${error}`);
+                        status.setCssStyles({ color: "var(--text-error)" });
+                    }
+                })();
             }
         });
 
-        this.registerMarkdownCodeBlockProcessor("pubnmr", async (source, el, ctx) => {
-            const container = this.createEmptyCardContainer();
-            el.appendChild(container);
+        this.registerMarkdownCodeBlockProcessor("pubnmr", (source, el, ctx) => {
+            const container = this.createEmptyCardContainer(el);
             try {
                 const specData = this.simulateSpectrumFromText(source);
                 this.renderNMR(container, specData, null, "", "Simulated PubNMR");
             } catch (error) {
-                container.innerHTML = `<div style="color:var(--text-error); padding:15px;">Failed to simulate spectrum: ${error}</div>`;
+                container.empty();
+                const errorDiv = container.createDiv({ text: `Failed to simulate spectrum: ${error}`, cls: "chemspec-error-message" });
+                errorDiv.setCssStyles({ padding: "15px", color: "var(--text-error)" });
             }
         });
     }
 
-    createEmptyCardContainer(fullHeight: boolean = false): HTMLElement {
-        const wrapper = document.createElement("div"); 
-        wrapper.className = "nmr-viewer-card";
-        wrapper.style.display = "flex"; wrapper.style.flexDirection = "column";
-        wrapper.style.width = "100%"; 
+    onunload() {
+        this.observer?.disconnect();
+    }
+
+    createEmptyCardContainer(parent: HTMLElement, fullHeight: boolean = false): HTMLElement {
+        const wrapper = parent.createDiv();
+        wrapper.addClass("nmr-viewer-card");
+        
+        const styles: Record<string, string> = {
+            display: "flex", flexDirection: "column",
+            width: "100%", border: "1px solid var(--background-modifier-border)",
+            borderRadius: "10px", background: "var(--background-primary)",
+            overflow: "hidden", margin: fullHeight ? "0" : "10px 0"
+        };
         
         if (fullHeight) {
-            wrapper.style.flexGrow = "1";
-            wrapper.style.height = "100%";
+            styles.flexGrow = "1";
+            styles.height = "100%";
         } else {
-            wrapper.style.height = `${this.settings.canvasHeight}px`;
-            wrapper.style.minHeight = `${this.settings.canvasHeight}px`;
+            styles.height = `${this.settings.canvasHeight}px`;
+            styles.minHeight = `${this.settings.canvasHeight}px`;
         }
         
-        wrapper.style.border = "1px solid var(--background-modifier-border)";
-        wrapper.style.borderRadius = "10px"; wrapper.style.background = "var(--background-primary)";
-        wrapper.style.overflow = "hidden"; wrapper.style.margin = fullHeight ? "0" : "10px 0";
+        wrapper.setCssStyles(styles);
         return wrapper;
     }
 
@@ -151,27 +194,27 @@ export default class ChemSpecPlugin extends Plugin {
         }
     }
 
-    async injectNativeEmbed(embed: HTMLElement, file: TFile) {
-        const wrapper = this.createEmptyCardContainer();
-        const loadingDiv = document.createElement("div");
-        loadingDiv.className = "color-text-muted"; loadingDiv.style.padding = "15px";
-        loadingDiv.innerHTML = `⏳ Loading ${file.name}...`;
-        wrapper.appendChild(loadingDiv);
+    injectNativeEmbed(embed: HTMLElement, file: TFile) {
+        embed.empty(); 
+        const wrapper = this.createEmptyCardContainer(embed);
+        const loadingDiv = wrapper.createDiv();
+        loadingDiv.addClass("color-text-muted"); 
+        loadingDiv.setCssStyles({ padding: "15px" });
+        loadingDiv.setText(`⏳ Loading ${file.name}...`);
         
         const stopProp = (e: Event) => { e.stopPropagation(); };
         wrapper.addEventListener("click", (e) => { e.stopPropagation(); e.preventDefault(); });
         wrapper.addEventListener("dblclick", stopProp);
-        
-        embed.empty(); 
-        embed.appendChild(wrapper);
 
-        requestAnimationFrame(async () => {
-            try {
-                await this.resolveAndRenderSpectrum(file.path, wrapper, loadingDiv);
-            } catch (err) {
-                loadingDiv.innerText = `Error: ${err}`;
-                loadingDiv.style.color = "var(--text-error)";
-            }
+        window.requestAnimationFrame(() => {
+            void (async () => {
+                try {
+                    await this.resolveAndRenderSpectrum(file.path, wrapper, loadingDiv);
+                } catch (err) {
+                    loadingDiv.setText(`Error: ${err}`);
+                    loadingDiv.setCssStyles({ color: "var(--text-error)" });
+                }
+            })();
         });
     }
 
@@ -180,7 +223,7 @@ export default class ChemSpecPlugin extends Plugin {
         let leaf = workspace.getLeavesOfType(VIEW_TYPE_CHEMSPEC_APP)[0];
         if (!leaf) {
             leaf = workspace.getLeaf(true);
-            await leaf.setViewState({ type: VIEW_TYPE_CHEMSPEC_APP, active: true });
+            await leaf.setViewState({ type: VIEW_TYPE_CHEMSPEC_APP });
         }
         workspace.revealLeaf(leaf);
     }
@@ -188,7 +231,7 @@ export default class ChemSpecPlugin extends Plugin {
     async resolveAndRenderSpectrum(query: string, container: HTMLElement, statusEl: HTMLElement | null = null) {
         const adapter = this.app.vault.adapter;
         let resolvedPath = normalizePath(query);
-        let specData: any = null, savedState: any = null, saveTarget = "";
+        let specData: SpecData | null = null, savedState: SavedState | null = null, saveTarget = "";
 
         let fileObj = this.app.vault.getAbstractFileByPath(resolvedPath);
         if (!fileObj) {
@@ -259,7 +302,7 @@ export default class ChemSpecPlugin extends Plugin {
         }
     }
 
-    async parseBrukerFiles(acqusPath: string, procsPath: string, r1Path: string, adapter: any) {
+    async parseBrukerFiles(acqusPath: string, procsPath: string, r1Path: string, adapter: DataAdapter): Promise<SpecData> {
         const acqusString = await adapter.read(acqusPath);
         const procsString = await adapter.read(procsPath);
         const binary1r = await adapter.readBinary(r1Path);
@@ -290,14 +333,13 @@ export default class ChemSpecPlugin extends Plugin {
             rawPpms[i] = offset - (i / (pointsToRead - 1)) * sw_p;
             if (val > maxInt) maxInt = val;
         }
-        return { type: 'NMR', nucleus: nucleusMatch ? nucleusMatch[1] : "1H", solvent: solventMatch ? solventMatch[1] : "Unknown", sf, sw_p, offset, rawPpms, intensities, pointsToRead, maxInt };
+        return { type: 'NMR', nucleus: nucleusMatch ? nucleusMatch[1] : "1H", solvent: solventMatch ? solventMatch[1] : "Unknown", sf, sw_p, offset, rawPpms, intensities, pointsToRead, maxInt } as SpecData;
     }
 
-    parseSimpleJDX(content: string) {
+    parseSimpleJDX(content: string): SpecData {
         const getTag = (tag: string) => { const match = content.match(new RegExp(`##${tag}=([^\\n]+)`, 'i')); return match ? match[1].trim() : ""; };
         
         const title = getTag("TITLE") || "Imported JDX";
-        const dataType = getTag("DATA TYPE").toUpperCase();
         const firstX = parseFloat(getTag("FIRSTX")) || 10;
         const lastX = parseFloat(getTag("LASTX")) || 0;
         const npoints = parseInt(getTag("NPOINTS")) || 1000;
@@ -350,15 +392,15 @@ export default class ChemSpecPlugin extends Plugin {
 
         if (isIR) {
             for (let i = 0; i < npoints; i++) xs[i] = firstX + (i / (npoints - 1)) * (lastX - firstX);
-            return { type: 'IR', title, xs, ys, npoints, minInt, maxInt };
+            return { type: 'IR', title, xs, ys, npoints, minInt, maxInt } as SpecData;
         } else {
             const sw_p = Math.abs(firstX - lastX) || 10;
             for (let i = 0; i < npoints; i++) xs[i] = firstX - (i / (npoints - 1)) * sw_p;
-            return { type: 'NMR', nucleus: "1H", solvent: title, sf: 400, sw_p, offset: firstX, rawPpms: xs, intensities: ys, pointsToRead: npoints, maxInt };
+            return { type: 'NMR', nucleus: "1H", solvent: title, sf: 400, sw_p, offset: firstX, rawPpms: xs, intensities: ys, pointsToRead: npoints, maxInt } as SpecData;
         }
     }
 
-    parseCSV(content: string) {
+    parseCSV(content: string): SpecData {
         const lines = content.trim().split('\n').filter(l => l.trim().length > 0);
         const npoints = lines.length;
         const xs = new Float64Array(npoints);
@@ -373,10 +415,10 @@ export default class ChemSpecPlugin extends Plugin {
                 if (parts[1] < minInt) minInt = parts[1];
             }
         }
-        return { type: 'CV', title: "Exported CSV", xs, ys, npoints, minInt, maxInt };
+        return { type: 'CV', title: "Exported CSV", xs, ys, npoints, minInt, maxInt } as SpecData;
     }
 
-    simulateSpectrumFromText(text: string) {
+    simulateSpectrumFromText(text: string): SpecData {
         const headerMatch = text.match(/^(\d+[A-Za-z]+)\s*NMR\s*\(([^,]+),\s*([^)]+)\)/i);
         let nucleus = "1H", sf = 400, solvent = "CDCl3";
         if (headerMatch) { nucleus = headerMatch[1]; sf = parseFloat(headerMatch[2]) || 400; solvent = headerMatch[3]; }
@@ -439,35 +481,55 @@ export default class ChemSpecPlugin extends Plugin {
             });
         });
 
-        const maxInt = Math.max(...intensities);
-        return { type: 'NMR', nucleus, solvent, sf, sw_p, offset, rawPpms, intensities, pointsToRead: npoints, maxInt };
+        let maxInt = -Infinity;
+        for (let i = 0; i < intensities.length; i++) {
+            if (intensities[i] > maxInt) maxInt = intensities[i];
+        }
+
+        return { type: 'NMR', nucleus, solvent, sf, sw_p, offset, rawPpms, intensities, pointsToRead: npoints, maxInt } as SpecData;
     }
 
-    renderIR(container: HTMLElement, data: any) {
-        const { xs, ys, npoints, title } = data;
+    renderIR(container: HTMLElement, data: SpecData) {
+        const xs = data.xs || new Float64Array();
+        const ys = data.ys || new Float64Array();
+        const npoints = data.npoints || 0;
+        const title = data.title || "";
+        
         let viewMaxX = Math.max(xs[0], xs[npoints-1]); 
         let viewMinX = Math.min(xs[0], xs[npoints-1]); 
-        let viewMaxY = data.maxInt || Math.max(...ys);
-        let viewMinY = data.minInt || Math.min(...ys);
+        
+        let initialMaxY = -Infinity, initialMinY = Infinity;
+        for (let i = 0; i < ys.length; i++) {
+            if (ys[i] > initialMaxY) initialMaxY = ys[i];
+            if (ys[i] < initialMinY) initialMinY = ys[i];
+        }
+        
+        let viewMaxY = data.maxInt || initialMaxY;
+        let viewMinY = data.minInt || initialMinY;
 
         const header = container.createDiv();
         const titleSpan = header.createSpan();
-        header.style.padding = "8px 14px"; header.style.background = "var(--background-secondary)";
-        header.style.borderBottom = "1px solid var(--background-modifier-border)";
-        header.style.fontSize = "0.85em"; header.style.display = "flex"; header.style.justifyContent = "space-between";
-        titleSpan.innerHTML = `<span style="font-weight: 600; color: var(--text-accent);">FT-IR SPECTRUM</span> <span style="color: var(--text-muted);">|</span> ${title}`;
+        header.setCssStyles({
+            padding: "8px 14px", background: "var(--background-secondary)",
+            borderBottom: "1px solid var(--background-modifier-border)",
+            fontSize: "0.85em", display: "flex", justifyContent: "space-between"
+        });
+        
+        titleSpan.empty();
+        titleSpan.createSpan({ text: "FT-IR SPECTRUM" }).setCssStyles({ fontWeight: "600", color: "var(--text-accent)" });
+        titleSpan.createSpan({ text: " | " }).setCssStyles({ color: "var(--text-muted)" });
+        titleSpan.createSpan({ text: title });
         
         const toolsContainer = header.createDiv();
-        toolsContainer.style.display = "flex"; toolsContainer.style.gap = "6px";
+        toolsContainer.setCssStyles({ display: "flex", gap: "6px" });
         const resetBtn = toolsContainer.createEl("button", { text: "Reset View" });
-        resetBtn.style.padding = "2px 6px"; resetBtn.style.fontSize = "0.75em";
+        resetBtn.setCssStyles({ padding: "2px 6px", fontSize: "0.75em" });
 
         const canvasContainer = container.createDiv();
-        canvasContainer.style.flexGrow = "1"; canvasContainer.style.position = "relative";
-        canvasContainer.style.cursor = "grab";
+        canvasContainer.setCssStyles({ flexGrow: "1", position: "relative", cursor: "grab" });
         
         const canvas = canvasContainer.createEl("canvas");
-        canvas.style.width = "100%"; canvas.style.height = "100%"; canvas.style.display = "block";
+        canvas.setCssStyles({ width: "100%", height: "100%", display: "block" });
 
         const draw = () => {
             const rect = canvasContainer.getBoundingClientRect();
@@ -512,7 +574,7 @@ export default class ChemSpecPlugin extends Plugin {
 
         resetBtn.onclick = () => {
             viewMaxX = Math.max(xs[0], xs[npoints-1]); viewMinX = Math.min(xs[0], xs[npoints-1]);
-            requestAnimationFrame(draw);
+            window.requestAnimationFrame(draw);
         };
 
         let isDragging = false; let dragStartX = 0; let dragStartMax = 0; let dragStartMin = 0;
@@ -520,7 +582,7 @@ export default class ChemSpecPlugin extends Plugin {
             canvasContainer.setPointerCapture(e.pointerId);
             isDragging = true; dragStartX = e.clientX; 
             dragStartMax = viewMaxX; dragStartMin = viewMinX;
-            canvasContainer.style.cursor = "grabbing";
+            canvasContainer.setCssStyles({ cursor: "grabbing" });
         });
         canvasContainer.addEventListener("pointermove", (e) => {
             if (isDragging) {
@@ -528,12 +590,12 @@ export default class ChemSpecPlugin extends Plugin {
                 const range = dragStartMax - dragStartMin;
                 const shift = (deltaX / canvasContainer.getBoundingClientRect().width) * range;
                 viewMaxX = dragStartMax + shift; viewMinX = dragStartMin + shift;
-                requestAnimationFrame(draw);
+                window.requestAnimationFrame(draw);
             }
         });
         canvasContainer.addEventListener("pointerup", (e) => {
             canvasContainer.releasePointerCapture(e.pointerId);
-            isDragging = false; canvasContainer.style.cursor = "grab";
+            isDragging = false; canvasContainer.setCssStyles({ cursor: "grab" });
         });
         
         canvasContainer.addEventListener("wheel", (e) => {
@@ -545,44 +607,57 @@ export default class ChemSpecPlugin extends Plugin {
             const range = (viewMaxX - viewMinX) * zoomFactor;
             viewMaxX = mouseWn + (mouseX / rect.width) * range;
             viewMinX = viewMaxX - range;
-            requestAnimationFrame(draw);
+            window.requestAnimationFrame(draw);
         });
         
         canvasContainer.addEventListener("dblclick", () => {
             viewMaxX = Math.max(xs[0], xs[npoints-1]); viewMinX = Math.min(xs[0], xs[npoints-1]);
-            requestAnimationFrame(draw);
+            window.requestAnimationFrame(draw);
         });
 
-        const resizeObserver = new ResizeObserver(() => requestAnimationFrame(draw));
+        const resizeObserver = new ResizeObserver(() => window.requestAnimationFrame(draw));
         resizeObserver.observe(canvasContainer);
-        setTimeout(draw, 100);
+        window.setTimeout(draw, 100);
     }
 
-    renderCV(container: HTMLElement, data: any) {
-        const { xs, ys, npoints, title } = data;
-        let minX = Math.min(...xs); let maxX = Math.max(...xs);
-        let minY = Math.min(...ys); let maxY = Math.max(...ys);
+    renderCV(container: HTMLElement, data: SpecData) {
+        const xs = data.xs || new Float64Array();
+        const ys = data.ys || new Float64Array();
+        const npoints = data.npoints || 0;
+        const title = data.title || "";
+        
+        let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+        for (let i = 0; i < xs.length; i++) {
+            if (xs[i] > maxX) maxX = xs[i]; if (xs[i] < minX) minX = xs[i];
+            if (ys[i] > maxY) maxY = ys[i]; if (ys[i] < minY) minY = ys[i];
+        }
+
         let viewMinX = minX; let viewMaxX = maxX;
         let viewMinY = minY; let viewMaxY = maxY;
 
         const header = container.createDiv();
         const titleSpan = header.createSpan();
-        header.style.padding = "8px 14px"; header.style.background = "var(--background-secondary)";
-        header.style.borderBottom = "1px solid var(--background-modifier-border)";
-        header.style.fontSize = "0.85em"; header.style.display = "flex"; header.style.justifyContent = "space-between";
-        titleSpan.innerHTML = `<span style="font-weight: 600; color: var(--text-accent);">CYCLIC VOLTAMMOGRAM</span> <span style="color: var(--text-muted);">|</span> ${title}`;
+        header.setCssStyles({
+            padding: "8px 14px", background: "var(--background-secondary)",
+            borderBottom: "1px solid var(--background-modifier-border)",
+            fontSize: "0.85em", display: "flex", justifyContent: "space-between"
+        });
+        
+        titleSpan.empty();
+        titleSpan.createSpan({ text: "CYCLIC VOLTAMMOGRAM" }).setCssStyles({ fontWeight: "600", color: "var(--text-accent)" });
+        titleSpan.createSpan({ text: " | " }).setCssStyles({ color: "var(--text-muted)" });
+        titleSpan.createSpan({ text: title });
         
         const toolsContainer = header.createDiv();
-        toolsContainer.style.display = "flex"; toolsContainer.style.gap = "6px";
+        toolsContainer.setCssStyles({ display: "flex", gap: "6px" });
         const resetBtn = toolsContainer.createEl("button", { text: "Reset View" });
-        resetBtn.style.padding = "2px 6px"; resetBtn.style.fontSize = "0.75em";
+        resetBtn.setCssStyles({ padding: "2px 6px", fontSize: "0.75em" });
 
         const canvasContainer = container.createDiv();
-        canvasContainer.style.flexGrow = "1"; canvasContainer.style.position = "relative";
-        canvasContainer.style.cursor = "grab";
+        canvasContainer.setCssStyles({ flexGrow: "1", position: "relative", cursor: "grab" });
         
         const canvas = canvasContainer.createEl("canvas");
-        canvas.style.width = "100%"; canvas.style.height = "100%"; canvas.style.display = "block";
+        canvas.setCssStyles({ width: "100%", height: "100%", display: "block" });
 
         const draw = () => {
             const rect = canvasContainer.getBoundingClientRect();
@@ -617,7 +692,7 @@ export default class ChemSpecPlugin extends Plugin {
 
         resetBtn.onclick = () => {
             viewMinX = minX; viewMaxX = maxX; viewMinY = minY; viewMaxY = maxY;
-            requestAnimationFrame(draw);
+            window.requestAnimationFrame(draw);
         };
 
         let isDragging = false; let dragStartX = 0; let dragStartY = 0; 
@@ -628,7 +703,7 @@ export default class ChemSpecPlugin extends Plugin {
             isDragging = true; dragStartX = e.clientX; dragStartY = e.clientY;
             dStartMinX = viewMinX; dStartMaxX = viewMaxX;
             dStartMinY = viewMinY; dStartMaxY = viewMaxY;
-            canvasContainer.style.cursor = "grabbing";
+            canvasContainer.setCssStyles({ cursor: "grabbing" });
         });
         canvasContainer.addEventListener("pointermove", (e) => {
             if (isDragging) {
@@ -638,12 +713,12 @@ export default class ChemSpecPlugin extends Plugin {
                 const shiftY = (dY / rect.height) * (dStartMaxY - dStartMinY);
                 viewMinX = dStartMinX - shiftX; viewMaxX = dStartMaxX - shiftX;
                 viewMinY = dStartMinY + shiftY; viewMaxY = dStartMaxY + shiftY;
-                requestAnimationFrame(draw);
+                window.requestAnimationFrame(draw);
             }
         });
         canvasContainer.addEventListener("pointerup", (e) => {
             canvasContainer.releasePointerCapture(e.pointerId);
-            isDragging = false; canvasContainer.style.cursor = "grab";
+            isDragging = false; canvasContainer.setCssStyles({ cursor: "grab" });
         });
         
         canvasContainer.addEventListener("wheel", (e) => {
@@ -652,20 +727,27 @@ export default class ChemSpecPlugin extends Plugin {
             const rX = (viewMaxX - viewMinX) * zoomFactor; const rY = (viewMaxY - viewMinY) * zoomFactor;
             const cX = (viewMaxX + viewMinX) / 2; const cY = (viewMaxY + viewMinY) / 2;
             viewMinX = cX - rX/2; viewMaxX = cX + rX/2; viewMinY = cY - rY/2; viewMaxY = cY + rY/2;
-            requestAnimationFrame(draw);
+            window.requestAnimationFrame(draw);
         });
         canvasContainer.addEventListener("dblclick", () => {
             viewMinX = minX; viewMaxX = maxX; viewMinY = minY; viewMaxY = maxY;
-            requestAnimationFrame(draw);
+            window.requestAnimationFrame(draw);
         });
 
-        const resizeObserver = new ResizeObserver(() => requestAnimationFrame(draw));
+        const resizeObserver = new ResizeObserver(() => window.requestAnimationFrame(draw));
         resizeObserver.observe(canvasContainer);
-        setTimeout(draw, 100);
+        window.setTimeout(draw, 100);
     }
 
-    renderNMR(container: HTMLElement, specData: any, savedState: any, saveTarget: string, originalPath: string) {
-        const { nucleus, solvent, sf, sw_p, rawPpms, intensities, pointsToRead, maxInt } = specData;
+    renderNMR(container: HTMLElement, specData: SpecData, savedState: SavedState | null, saveTarget: string, originalPath: string) {
+        const nucleus = specData.nucleus || "1H";
+        const solvent = specData.solvent || "Unknown";
+        const sf = specData.sf || 400;
+        const sw_p = specData.sw_p || 10;
+        const rawPpms = specData.rawPpms || new Float64Array();
+        const intensities = specData.intensities || new Float64Array();
+        const pointsToRead = specData.pointsToRead || 0;
+        const maxInt = specData.maxInt || 1;
         
         let ppmShiftCorrection = savedState?.ppmShift || 0;
         let phase0 = savedState?.phase0 || 0, phase1 = savedState?.phase1 || 0, baselineFlattened = savedState?.baselineFlattened || false;
@@ -703,25 +785,33 @@ export default class ChemSpecPlugin extends Plugin {
 
         const header = container.createDiv();
         const titleSpan = header.createSpan();
-        header.style.padding = "8px 14px"; header.style.background = "var(--background-secondary)";
-        header.style.borderBottom = "1px solid var(--background-modifier-border)";
-        header.style.fontSize = "0.85em"; header.style.display = "flex";
-        header.style.justifyContent = "space-between"; header.style.alignItems = "center";
-        header.style.flexWrap = "wrap"; header.style.gap = "10px";
+        header.setCssStyles({
+            padding: "8px 14px", background: "var(--background-secondary)",
+            borderBottom: "1px solid var(--background-modifier-border)",
+            fontSize: "0.85em", display: "flex",
+            justifyContent: "space-between", alignItems: "center",
+            flexWrap: "wrap", gap: "10px"
+        });
         
-        titleSpan.innerHTML = `<span style="font-weight: 600; color: var(--text-accent);">${nucleus} NMR</span> <span style="color: var(--text-muted);">|</span> ${solvent} (${sf.toFixed(1)} MHz)`;
+        titleSpan.empty();
+        titleSpan.createSpan({ text: `${nucleus} NMR` }).setCssStyles({ fontWeight: "600", color: "var(--text-accent)" });
+        titleSpan.createSpan({ text: " | " }).setCssStyles({ color: "var(--text-muted)" });
+        titleSpan.createSpan({ text: `${solvent} (${sf.toFixed(1)} MHz)` });
         
         const toolsContainer = header.createDiv();
-        toolsContainer.style.display = "flex"; toolsContainer.style.gap = "6px"; toolsContainer.style.alignItems = "center";
-        toolsContainer.style.flexWrap = "wrap";
+        toolsContainer.setCssStyles({
+            display: "flex", gap: "6px", alignItems: "center", flexWrap: "wrap"
+        });
 
         const canvasContainer = container.createDiv();
-        canvasContainer.style.flexGrow = "1"; canvasContainer.style.position = "relative";
-        canvasContainer.tabIndex = 0; canvasContainer.style.outline = "none";
-        canvasContainer.style.cursor = "grab"; 
+        canvasContainer.setCssStyles({
+            flexGrow: "1", position: "relative",
+            outline: "none", cursor: "grab"
+        });
+        canvasContainer.tabIndex = 0; 
         
         const canvas = canvasContainer.createEl("canvas");
-        canvas.style.width = "100%"; canvas.style.height = "100%"; canvas.style.display = "block";
+        canvas.setCssStyles({ width: "100%", height: "100%", display: "block" });
 
         const getCursorSvg = (letter: string, color: string) => {
             const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><path d="M12 2v20M2 12h20" stroke="rgba(150,150,150,0.6)" stroke-width="1.5"/><text x="14" y="22" font-family="sans-serif" font-weight="bold" font-size="14" fill="${color}">${letter}</text></svg>`;
@@ -729,11 +819,11 @@ export default class ChemSpecPlugin extends Plugin {
         };
 
         const updateCursor = () => {
-            if (activeMode === 'Pan') canvasContainer.style.cursor = 'grab';
-            else if (activeMode === 'Zoom') canvasContainer.style.cursor = 'zoom-in';
-            else if (activeMode === 'Integrate') canvasContainer.style.cursor = getCursorSvg('∫', this.settings.integralColor);
-            else if (activeMode === 'Multiplet') canvasContainer.style.cursor = getCursorSvg('m', this.settings.multipletColor);
-            else if (activeMode === 'Peak') canvasContainer.style.cursor = getCursorSvg('p', this.settings.peakColor);
+            if (activeMode === 'Pan') canvasContainer.setCssStyles({ cursor: 'grab' });
+            else if (activeMode === 'Zoom') canvasContainer.setCssStyles({ cursor: 'zoom-in' });
+            else if (activeMode === 'Integrate') canvasContainer.setCssStyles({ cursor: getCursorSvg('∫', this.settings.integralColor) });
+            else if (activeMode === 'Multiplet') canvasContainer.setCssStyles({ cursor: getCursorSvg('m', this.settings.multipletColor) });
+            else if (activeMode === 'Peak') canvasContainer.setCssStyles({ cursor: getCursorSvg('p', this.settings.peakColor) });
         };
 
         const modes = ['Pan', 'Zoom', 'Integrate', 'Multiplet', 'Peak'];
@@ -741,11 +831,11 @@ export default class ChemSpecPlugin extends Plugin {
 
         modes.forEach(m => {
             const btn = toolsContainer.createEl("button", { text: m });
-            btn.style.padding = "2px 6px"; btn.style.fontSize = "0.75em";
+            btn.setCssStyles({ padding: "2px 6px", fontSize: "0.75em" });
             btn.onclick = () => {
                 activeMode = m;
-                Object.values(modeBtns).forEach(b => { b.style.background = "transparent"; b.style.color = "var(--text-normal)"; });
-                btn.style.background = "var(--interactive-accent)"; btn.style.color = "var(--text-on-accent)";
+                Object.values(modeBtns).forEach(b => { b.setCssStyles({ background: "transparent", color: "var(--text-normal)" }); });
+                btn.setCssStyles({ background: "var(--interactive-accent)", color: "var(--text-on-accent)" });
                 updateCursor();
             };
             modeBtns[m] = btn;
@@ -754,30 +844,32 @@ export default class ChemSpecPlugin extends Plugin {
 
         if (saveTarget) {
             const saveNativeBtn = toolsContainer.createEl("button", { text: "Save Edits", cls: "mod-cta" });
-            saveNativeBtn.style.padding = "2px 6px"; saveNativeBtn.style.fontSize = "0.75em";
-            saveNativeBtn.onclick = async () => {
-                const stateData = {
-                    nucleus, solvent, sf, sw_p, offset: rawPpms[0], maxInt,
-                    rawPpms: Array.from(rawPpms), intensities: Array.from(intensities),
-                    ppmShift: ppmShiftCorrection, multiplets: userMultiplets, integrals: userIntegrals, peaks: userPeaks,
-                    viewOffsetPpm, viewWidthPpm, yScale, baselineOffset, phase0, phase1, baselineFlattened
-                };
-                await this.app.vault.adapter.write(saveTarget, JSON.stringify(stateData, null, 2));
-                new Notice(`Saved state to ${saveTarget}`);
+            saveNativeBtn.setCssStyles({ padding: "2px 6px", fontSize: "0.75em" });
+            saveNativeBtn.onclick = () => {
+                void (async () => {
+                    const stateData = {
+                        nucleus, solvent, sf, sw_p, offset: rawPpms[0], maxInt,
+                        rawPpms: Array.from(rawPpms), intensities: Array.from(intensities),
+                        ppmShift: ppmShiftCorrection, multiplets: userMultiplets, integrals: userIntegrals, peaks: userPeaks,
+                        viewOffsetPpm, viewWidthPpm, yScale, baselineOffset, phase0, phase1, baselineFlattened
+                    };
+                    await this.app.vault.adapter.write(saveTarget, JSON.stringify(stateData, null, 2));
+                    new Notice(`Saved state to ${saveTarget}`);
+                })();
             };
         }
 
         const triggerDownload = (filename: string, content: string, type: string) => {
             const blob = new Blob([content], { type });
             const url = URL.createObjectURL(blob);
-            const a = document.createElement("a");
+            const a = document.body.createEl("a");
             a.href = url; a.download = filename;
-            document.body.appendChild(a); a.click();
-            document.body.removeChild(a); URL.revokeObjectURL(url);
+            a.click();
+            a.remove(); URL.revokeObjectURL(url);
         };
 
         const moreBtn = toolsContainer.createEl("button", { text: "More ▾" });
-        moreBtn.style.padding = "2px 6px"; moreBtn.style.fontSize = "0.75em";
+        moreBtn.setCssStyles({ padding: "2px 6px", fontSize: "0.75em" });
         moreBtn.onclick = (e) => {
             const menu = new Menu();
             
@@ -789,13 +881,13 @@ export default class ChemSpecPlugin extends Plugin {
                     return `${shift} (${m.multiplicity}${jStr}, ${Math.round(m.normalizedIntegral)}H)`;
                 });
                 const acsText = `${nucleus} NMR (${sf.toFixed(0)} MHz, ${solvent}) δ ${dataParts.join(", ")};`;
-                navigator.clipboard.writeText(acsText);
+                void navigator.clipboard.writeText(acsText);
                 new Notice("Draft text copied to clipboard!");
             }));
 
             if (originalPath) {
                 menu.addItem((item) => item.setTitle("Copy Embed Block").setIcon("code").onClick(() => {
-                    navigator.clipboard.writeText(`\`\`\`nmr\n${originalPath}\n\`\`\``);
+                    void navigator.clipboard.writeText(`\`\`\`nmr\n${originalPath}\n\`\`\``);
                     new Notice("Embed block copied to clipboard!");
                 }));
             }
@@ -806,13 +898,13 @@ export default class ChemSpecPlugin extends Plugin {
                 if (stateHistory.length > 0) {
                     const prevState = stateHistory.pop()!;
                     userMultiplets = prevState.multiplets; userIntegrals = prevState.integrals; userPeaks = prevState.peaks;
-                    requestAnimationFrame(draw);
+                    window.requestAnimationFrame(draw);
                 }
             }));
             menu.addItem((item) => item.setTitle("Clear All").setIcon("trash").onClick(() => {
                 stateHistory.push(JSON.parse(JSON.stringify({ multiplets: userMultiplets, integrals: userIntegrals, peaks: userPeaks })));
                 userMultiplets = []; userIntegrals = []; userPeaks = [];
-                requestAnimationFrame(draw);
+                window.requestAnimationFrame(draw);
             }));
             menu.addSeparator();
 
@@ -840,22 +932,22 @@ export default class ChemSpecPlugin extends Plugin {
                 ppmShiftCorrection += (targetPpm - closest);
                 viewOffsetPpm += (targetPpm - closest);
                 userMultiplets = []; userIntegrals = []; userPeaks = [];
-                requestAnimationFrame(draw);
+                window.requestAnimationFrame(draw);
                 new Notice(`Calibrated ${solvent} to ${targetPpm} ppm`);
             }));
 
             menu.addItem((item) => item.setTitle(baselineFlattened ? "Reset Baseline" : "Flatten Baseline").setIcon("activity").onClick(() => {
                 baselineFlattened = !baselineFlattened;
-                requestAnimationFrame(draw);
+                window.requestAnimationFrame(draw);
                 new Notice(baselineFlattened ? "Baseline flattened" : "Baseline reset");
             }));
 
             menu.addItem((item) => item.setTitle("Phase +15°").setIcon("rotate-cw").onClick(() => {
-                phase0 = (phase0 + 15) % 360; requestAnimationFrame(draw);
+                phase0 = (phase0 + 15) % 360; window.requestAnimationFrame(draw);
             }));
             
             menu.addItem((item) => item.setTitle("Phase -15°").setIcon("rotate-ccw").onClick(() => {
-                phase0 = (phase0 - 15) % 360; requestAnimationFrame(draw);
+                phase0 = (phase0 - 15) % 360; window.requestAnimationFrame(draw);
             }));
 
             menu.addSeparator();
@@ -950,7 +1042,7 @@ export default class ChemSpecPlugin extends Plugin {
             ctx.lineWidth = 1.0; ctx.font = "11px sans-serif"; 
             ctx.textAlign = "left"; ctx.textBaseline = "middle";
 
-            const sortedPeaks = [...userPeaks].sort((a, b) => b - a); // Left to right
+            const sortedPeaks = [...userPeaks].sort((a, b) => b - a);
             const levelXs = Array(10).fill(-999);
             const minSpacing = 16; 
             const levelDrop = 14;
@@ -1080,7 +1172,7 @@ export default class ChemSpecPlugin extends Plugin {
             if (activeMode === 'Pan') {
                 isDragging = true; dragStartX = e.clientX; dragStartY = e.clientY;
                 dragStartOffset = viewOffsetPpm; dragStartBaseline = baselineOffset;
-                canvasContainer.style.cursor = "grabbing";
+                canvasContainer.setCssStyles({ cursor: "grabbing" });
             } else {
                 isBoxDragging = true; boxStartX = x; boxEndX = x; boxEndY = e.clientY - rect.top;
             }
@@ -1093,11 +1185,11 @@ export default class ChemSpecPlugin extends Plugin {
                 const deltaX = e.clientX - dragStartX; const deltaY = e.clientY - dragStartY;
                 viewOffsetPpm = dragStartOffset + (deltaX * (viewWidthPpm / rect.width));
                 baselineOffset = dragStartBaseline + deltaY; 
-                requestAnimationFrame(draw);
+                window.requestAnimationFrame(draw);
             } else if (isBoxDragging) {
                 boxEndX = Math.max(0, Math.min(rect.width, x)); 
                 boxEndY = e.clientY - rect.top;
-                requestAnimationFrame(draw);
+                window.requestAnimationFrame(draw);
             }
         });
 
@@ -1163,7 +1255,7 @@ export default class ChemSpecPlugin extends Plugin {
                             if (regPeaks.length === 3) { mult = 't'; J = [Math.abs(regPeaks[0].ppm - regPeaks[2].ppm) / 2 * sf]; } 
                             if (regPeaks.length === 4) { mult = 'q'; J = [Math.abs(regPeaks[0].ppm - regPeaks[3].ppm) / 3 * sf]; }
 
-                            userMultiplets.push({ startPpm: sPpm, endPpm: ePpm, peaks: regPeaks as any, centerPpm: center, multiplicity: mult, jCouplings: J, integral: sum, normalizedIntegral: 1, lIndex: minIdx, rIndex: maxIdx });
+                            userMultiplets.push({ startPpm: sPpm, endPpm: ePpm, peaks: regPeaks, centerPpm: center, multiplicity: mult, jCouplings: J, integral: sum, normalizedIntegral: 1, lIndex: minIdx, rIndex: maxIdx });
                             const ref = userMultiplets[0].integral;
                             userMultiplets.forEach(m => m.normalizedIntegral = Math.abs(m.integral / ref));
                         }
@@ -1183,7 +1275,7 @@ export default class ChemSpecPlugin extends Plugin {
                         userPeaks.push(...newPeaks);
                     }
                 }
-                boxStartX = -1; boxEndX = -1; boxEndY = -1; requestAnimationFrame(draw);
+                boxStartX = -1; boxEndX = -1; boxEndY = -1; window.requestAnimationFrame(draw);
             }
         });
 
@@ -1197,12 +1289,12 @@ export default class ChemSpecPlugin extends Plugin {
                 viewWidthPpm *= zoomFactor;
                 viewOffsetPpm = mousePpm + (mouseX / rect.width) * viewWidthPpm;
             } else { yScale *= (e.deltaY < 0) ? 1.2 : 0.8; }
-            requestAnimationFrame(draw);
+            window.requestAnimationFrame(draw);
         });
 
-        const resizeObserver = new ResizeObserver(() => requestAnimationFrame(draw));
+        const resizeObserver = new ResizeObserver(() => window.requestAnimationFrame(draw));
         resizeObserver.observe(canvasContainer);
-        setTimeout(draw, 100);
+        window.setTimeout(draw, 100);
     }
 
     async loadSettings() { this.settings = Object.assign({}, DEFAULT_SETTINGS, await this.loadData()); }
@@ -1223,19 +1315,16 @@ class ChemSpecFileEmbedView extends FileView {
 
     async onLoadFile(file: TFile) {
         this.contentEl.empty();
-        this.contentEl.style.overflow = "hidden";
-        this.contentEl.style.padding = "0"; 
+        this.contentEl.setCssStyles({ overflow: "hidden", padding: "0" });
         
         const container = this.contentEl.createDiv();
-        container.style.width = "100%"; 
-        container.style.height = "100%"; 
-        container.style.display = "flex"; 
-        container.style.flexDirection = "column";
+        container.setCssStyles({ width: "100%", height: "100%", display: "flex", flexDirection: "column" });
 
         try {
             await this.plugin.resolveAndRenderSpectrum(file.path, container);
         } catch (e) {
-            container.innerHTML = `<div style="color:var(--text-error); padding:20px;">Failed to load view: ${e}</div>`;
+            container.empty();
+            container.createDiv({ text: `Failed to load view: ${e}` }).setCssStyles({ color: "var(--text-error)", padding: "20px" });
         }
     }
 }
@@ -1257,32 +1346,34 @@ class ChemSpecStandaloneView extends ItemView {
         container.empty();
 
         const searchContainer = container.createDiv();
-        searchContainer.style.padding = "15px 20px";
-        searchContainer.style.display = "flex"; searchContainer.style.gap = "10px"; searchContainer.style.alignItems = "center";
+        searchContainer.setCssStyles({ padding: "15px 20px", display: "flex", gap: "10px", alignItems: "center" });
 
         const input = searchContainer.createEl("input", { type: "text", placeholder: "Enter path or drag folder/file here" });
-        input.style.flexGrow = "1";
+        input.setCssStyles({ flexGrow: "1" });
 
         const btn = searchContainer.createEl("button", { text: "Load Spectrum" });
         const spectrumContainer = container.createDiv();
-        spectrumContainer.style.flexGrow = "1"; spectrumContainer.style.display = "flex";
-        spectrumContainer.style.flexDirection = "column"; spectrumContainer.style.height = "calc(100% - 65px)";
-        spectrumContainer.style.padding = "0 20px 20px 20px";
+        spectrumContainer.setCssStyles({
+            flexGrow: "1", display: "flex", flexDirection: "column",
+            height: "calc(100% - 65px)", padding: "0 20px 20px 20px"
+        });
 
-        const loadSpectrum = async (path: string) => {
+        const loadSpectrum = (path: string) => {
             if (!path) return;
             spectrumContainer.empty();
-            const viewerCard = this.plugin.createEmptyCardContainer(true);
-            spectrumContainer.appendChild(viewerCard);
+            const viewerCard = this.plugin.createEmptyCardContainer(spectrumContainer, true);
             
             const status = viewerCard.createDiv({ cls: "color-text-muted", text: "Loading..." });
-            status.style.padding = "20px";
-            try {
-                await this.plugin.resolveAndRenderSpectrum(path.trim(), viewerCard, status);
-            } catch (err) {
-                status.setText(String(err));
-                status.style.color = "var(--text-error)";
-            }
+            status.setCssStyles({ padding: "20px" });
+            
+            void (async () => {
+                try {
+                    await this.plugin.resolveAndRenderSpectrum(path.trim(), viewerCard, status);
+                } catch (err) {
+                    status.setText(String(err));
+                    status.setCssStyles({ color: "var(--text-error)" });
+                }
+            })();
         };
 
         btn.onclick = () => loadSpectrum(input.value);
@@ -1299,7 +1390,7 @@ class ChemSpecStandaloneView extends ItemView {
                         const url = new URL(cleanPath);
                         const f = url.searchParams.get('file');
                         if (f) cleanPath = decodeURIComponent(f);
-                    } catch(ex){}
+                    } catch (_) { /* ignore */ }
                 }
                 input.value = cleanPath;
                 loadSpectrum(cleanPath);
@@ -1309,7 +1400,9 @@ class ChemSpecStandaloneView extends ItemView {
         });
     }
 
-    async onClose() {}
+    async onClose() {
+        // cleanup routine if necessary
+    }
 }
 
 class ChemSpecSettingTab extends PluginSettingTab {
@@ -1327,36 +1420,36 @@ class ChemSpecSettingTab extends PluginSettingTab {
         new Setting(containerEl)
             .setName('Default save folder')
             .setDesc('Folder where .nmr files save. Leave empty to save next to the original file.')
-            .addText(text => text.setValue(this.plugin.settings.saveFolder).onChange(async (v) => { this.plugin.settings.saveFolder = v; await this.plugin.saveSettings(); }));
+            .addText(text => text.setValue(this.plugin.settings.saveFolder).onChange(v => { this.plugin.settings.saveFolder = v; void this.plugin.saveSettings(); }));
 
         new Setting(containerEl)
             .setName('Spectrum line color')
-            .addText(text => text.setValue(this.plugin.settings.lineColor).onChange(async (v) => { this.plugin.settings.lineColor = v; await this.plugin.saveSettings(); }));
+            .addText(text => text.setValue(this.plugin.settings.lineColor).onChange(v => { this.plugin.settings.lineColor = v; void this.plugin.saveSettings(); }));
 
         new Setting(containerEl)
             .setName('Integral curve color')
-            .addText(text => text.setValue(this.plugin.settings.integralColor).onChange(async (v) => { this.plugin.settings.integralColor = v; await this.plugin.saveSettings(); }));
+            .addText(text => text.setValue(this.plugin.settings.integralColor).onChange(v => { this.plugin.settings.integralColor = v; void this.plugin.saveSettings(); }));
 
         new Setting(containerEl)
             .setName('Multiplet bracket color')
-            .addText(text => text.setValue(this.plugin.settings.multipletColor).onChange(async (v) => { this.plugin.settings.multipletColor = v; await this.plugin.saveSettings(); }));
+            .addText(text => text.setValue(this.plugin.settings.multipletColor).onChange(v => { this.plugin.settings.multipletColor = v; void this.plugin.saveSettings(); }));
 
         new Setting(containerEl)
             .setName('Peak picking color')
-            .addText(text => text.setValue(this.plugin.settings.peakColor).onChange(async (v) => { this.plugin.settings.peakColor = v; await this.plugin.saveSettings(); }));
+            .addText(text => text.setValue(this.plugin.settings.peakColor).onChange(v => { this.plugin.settings.peakColor = v; void this.plugin.saveSettings(); }));
 
         new Setting(containerEl)
             .setName('Viewer height (px)')
             .setDesc('Default height for the NMR viewer panel')
-            .addText(text => text.setValue(this.plugin.settings.canvasHeight.toString()).onChange(async (v) => { 
-                const num = parseInt(v); this.plugin.settings.canvasHeight = isNaN(num) ? 450 : num; await this.plugin.saveSettings(); 
+            .addText(text => text.setValue(this.plugin.settings.canvasHeight.toString()).onChange(v => { 
+                const num = parseInt(v); this.plugin.settings.canvasHeight = isNaN(num) ? 450 : num; void this.plugin.saveSettings(); 
             }));
 
-        containerEl.createEl('h3', { text: 'Custom hotkeys' });
-        new Setting(containerEl).setName('Pan mode key').addText(text => text.setValue(this.plugin.settings.hotkeyPan).onChange(async (v) => { this.plugin.settings.hotkeyPan = v.toLowerCase(); await this.plugin.saveSettings(); }));
-        new Setting(containerEl).setName('Zoom mode key').addText(text => text.setValue(this.plugin.settings.hotkeyZoom).onChange(async (v) => { this.plugin.settings.hotkeyZoom = v.toLowerCase(); await this.plugin.saveSettings(); }));
-        new Setting(containerEl).setName('Integrate mode key').addText(text => text.setValue(this.plugin.settings.hotkeyIntegrate).onChange(async (v) => { this.plugin.settings.hotkeyIntegrate = v.toLowerCase(); await this.plugin.saveSettings(); }));
-        new Setting(containerEl).setName('Multiplet mode key').addText(text => text.setValue(this.plugin.settings.hotkeyMultiplet).onChange(async (v) => { this.plugin.settings.hotkeyMultiplet = v.toLowerCase(); await this.plugin.saveSettings(); }));
-        new Setting(containerEl).setName('Peak mode key').addText(text => text.setValue(this.plugin.settings.hotkeyPeak).onChange(async (v) => { this.plugin.settings.hotkeyPeak = v.toLowerCase(); await this.plugin.saveSettings(); }));
+        new Setting(containerEl).setName('Custom hotkeys').setHeading();
+        new Setting(containerEl).setName('Pan mode key').addText(text => text.setValue(this.plugin.settings.hotkeyPan).onChange(v => { this.plugin.settings.hotkeyPan = v.toLowerCase(); void this.plugin.saveSettings(); }));
+        new Setting(containerEl).setName('Zoom mode key').addText(text => text.setValue(this.plugin.settings.hotkeyZoom).onChange(v => { this.plugin.settings.hotkeyZoom = v.toLowerCase(); void this.plugin.saveSettings(); }));
+        new Setting(containerEl).setName('Integrate mode key').addText(text => text.setValue(this.plugin.settings.hotkeyIntegrate).onChange(v => { this.plugin.settings.hotkeyIntegrate = v.toLowerCase(); void this.plugin.saveSettings(); }));
+        new Setting(containerEl).setName('Multiplet mode key').addText(text => text.setValue(this.plugin.settings.hotkeyMultiplet).onChange(v => { this.plugin.settings.hotkeyMultiplet = v.toLowerCase(); void this.plugin.saveSettings(); }));
+        new Setting(containerEl).setName('Peak mode key').addText(text => text.setValue(this.plugin.settings.hotkeyPeak).onChange(v => { this.plugin.settings.hotkeyPeak = v.toLowerCase(); void this.plugin.saveSettings(); }));
     }
 }
