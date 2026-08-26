@@ -1,6 +1,6 @@
 {
     "name": "chemspec",
-    "version": "1.0.1",
+    "version": "1.0.2",
     "description": "An interactive, offline viewer for NMR, FT-IR, and analytical chemistry spectra directly inside your electronic lab notebook.",
     "author": "Ruzal Sitdikov",
     "main": "main.js",

@@ -1323,35 +1323,40 @@ class ChemSpecSettingTab extends PluginSettingTab {
     display(): void {
         const { containerEl } = this;
         containerEl.empty();
-        containerEl.createEl('h2', { text: 'ChemSpec Settings' });
 
-        new Setting(containerEl).setName('Default Save Folder')
+        new Setting(containerEl)
+            .setName('Default save folder')
             .setDesc('Folder where .nmr files save. Leave empty to save next to the original file.')
             .addText(text => text.setValue(this.plugin.settings.saveFolder).onChange(async (v) => { this.plugin.settings.saveFolder = v; await this.plugin.saveSettings(); }));
 
-        new Setting(containerEl).setName('Spectrum Line Color')
+        new Setting(containerEl)
+            .setName('Spectrum line color')
             .addText(text => text.setValue(this.plugin.settings.lineColor).onChange(async (v) => { this.plugin.settings.lineColor = v; await this.plugin.saveSettings(); }));
 
-        new Setting(containerEl).setName('Integral Curve Color')
+        new Setting(containerEl)
+            .setName('Integral curve color')
             .addText(text => text.setValue(this.plugin.settings.integralColor).onChange(async (v) => { this.plugin.settings.integralColor = v; await this.plugin.saveSettings(); }));
 
-        new Setting(containerEl).setName('Multiplet Bracket Color')
+        new Setting(containerEl)
+            .setName('Multiplet bracket color')
             .addText(text => text.setValue(this.plugin.settings.multipletColor).onChange(async (v) => { this.plugin.settings.multipletColor = v; await this.plugin.saveSettings(); }));
 
-        new Setting(containerEl).setName('Peak Picking Color')
+        new Setting(containerEl)
+            .setName('Peak picking color')
             .addText(text => text.setValue(this.plugin.settings.peakColor).onChange(async (v) => { this.plugin.settings.peakColor = v; await this.plugin.saveSettings(); }));
 
-        new Setting(containerEl).setName('Viewer Height (px)')
+        new Setting(containerEl)
+            .setName('Viewer height (px)')
             .setDesc('Default height for the NMR viewer panel')
             .addText(text => text.setValue(this.plugin.settings.canvasHeight.toString()).onChange(async (v) => { 
                 const num = parseInt(v); this.plugin.settings.canvasHeight = isNaN(num) ? 450 : num; await this.plugin.saveSettings(); 
             }));
 
-        containerEl.createEl('h3', { text: 'Custom Hotkeys (Single Letters)' });
-        new Setting(containerEl).setName('Pan Mode Key').addText(text => text.setValue(this.plugin.settings.hotkeyPan).onChange(async (v) => { this.plugin.settings.hotkeyPan = v.toLowerCase(); await this.plugin.saveSettings(); }));
-        new Setting(containerEl).setName('Zoom Mode Key').addText(text => text.setValue(this.plugin.settings.hotkeyZoom).onChange(async (v) => { this.plugin.settings.hotkeyZoom = v.toLowerCase(); await this.plugin.saveSettings(); }));
-        new Setting(containerEl).setName('Integrate Mode Key').addText(text => text.setValue(this.plugin.settings.hotkeyIntegrate).onChange(async (v) => { this.plugin.settings.hotkeyIntegrate = v.toLowerCase(); await this.plugin.saveSettings(); }));
-        new Setting(containerEl).setName('Multiplet Mode Key').addText(text => text.setValue(this.plugin.settings.hotkeyMultiplet).onChange(async (v) => { this.plugin.settings.hotkeyMultiplet = v.toLowerCase(); await this.plugin.saveSettings(); }));
-        new Setting(containerEl).setName('Peak Mode Key').addText(text => text.setValue(this.plugin.settings.hotkeyPeak).onChange(async (v) => { this.plugin.settings.hotkeyPeak = v.toLowerCase(); await this.plugin.saveSettings(); }));
+        containerEl.createEl('h3', { text: 'Custom hotkeys' });
+        new Setting(containerEl).setName('Pan mode key').addText(text => text.setValue(this.plugin.settings.hotkeyPan).onChange(async (v) => { this.plugin.settings.hotkeyPan = v.toLowerCase(); await this.plugin.saveSettings(); }));
+        new Setting(containerEl).setName('Zoom mode key').addText(text => text.setValue(this.plugin.settings.hotkeyZoom).onChange(async (v) => { this.plugin.settings.hotkeyZoom = v.toLowerCase(); await this.plugin.saveSettings(); }));
+        new Setting(containerEl).setName('Integrate mode key').addText(text => text.setValue(this.plugin.settings.hotkeyIntegrate).onChange(async (v) => { this.plugin.settings.hotkeyIntegrate = v.toLowerCase(); await this.plugin.saveSettings(); }));
+        new Setting(containerEl).setName('Multiplet mode key').addText(text => text.setValue(this.plugin.settings.hotkeyMultiplet).onChange(async (v) => { this.plugin.settings.hotkeyMultiplet = v.toLowerCase(); await this.plugin.saveSettings(); }));
+        new Setting(containerEl).setName('Peak mode key').addText(text => text.setValue(this.plugin.settings.hotkeyPeak).onChange(async (v) => { this.plugin.settings.hotkeyPeak = v.toLowerCase(); await this.plugin.saveSettings(); }));
     }
 }
