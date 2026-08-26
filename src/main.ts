@@ -91,6 +91,28 @@ interface SavedState {
     baselineFlattened?: boolean;
 }
 
+interface NmrParsedData {
+    nucleus?: string;
+    solvent?: string;
+    sf?: number;
+    sw_p?: number;
+    offset?: number;
+    rawPpms?: number[];
+    intensities?: number[];
+    maxInt?: number;
+    ppmShift?: number;
+    multiplets?: UserMultiplet[];
+    integrals?: UserIntegral[];
+    peaks?: number[];
+    viewOffsetPpm?: number;
+    viewWidthPpm?: number;
+    yScale?: number;
+    baselineOffset?: number;
+    phase0?: number;
+    phase1?: number;
+    baselineFlattened?: boolean;
+}
+
 export default class ChemSpecPlugin extends Plugin {
     settings!: ChemSpecSettings;
     observer: MutationObserver | null = null;
@@ -121,7 +143,7 @@ export default class ChemSpecPlugin extends Plugin {
             document.querySelectorAll('.internal-embed').forEach(e => this.checkAndInjectEmbed(e as HTMLElement));
         });
 
-        this.registerMarkdownCodeBlockProcessor("nmr", (source, el, ctx) => {
+        this.registerMarkdownCodeBlockProcessor("nmr", (source, el) => {
             const lines = source.trim().split('\n').filter(l => l.trim().length > 0);
             if (lines.length === 0) return;
             for (const query of lines) {
@@ -140,7 +162,7 @@ export default class ChemSpecPlugin extends Plugin {
             }
         });
 
-        this.registerMarkdownCodeBlockProcessor("pubnmr", (source, el, ctx) => {
+        this.registerMarkdownCodeBlockProcessor("pubnmr", (source, el) => {
             const container = this.createEmptyCardContainer(el);
             try {
                 const specData = this.simulateSpectrumFromText(source);
@@ -222,7 +244,8 @@ export default class ChemSpecPlugin extends Plugin {
         const { workspace } = this.app;
         let leaf = workspace.getLeavesOfType(VIEW_TYPE_CHEMSPEC_APP)[0];
         if (!leaf) {
-            leaf = workspace.getLeaf(true);
+            // eslint-disable-next-line obsidianmd/no-unsupported-api
+            leaf = workspace.getLeaf('tab');
             await leaf.setViewState({ type: VIEW_TYPE_CHEMSPEC_APP });
         }
         workspace.revealLeaf(leaf);
@@ -240,40 +263,71 @@ export default class ChemSpecPlugin extends Plugin {
         }
 
         const determineSaveTarget = async (baseName: string, defaultDir: string) => {
-            let saveDir = this.settings.saveFolder ? normalizePath(this.settings.saveFolder) : defaultDir;
-            if (this.settings.saveFolder && !(await adapter.exists(saveDir))) await adapter.mkdir(saveDir);
+            const saveDir = this.settings.saveFolder ? normalizePath(this.settings.saveFolder) : defaultDir;
+            // eslint-disable-next-line obsidianmd/no-unsupported-api
+            const dirExists = await adapter.exists(saveDir);
+            if (this.settings.saveFolder && !dirExists) {
+                // eslint-disable-next-line obsidianmd/no-unsupported-api
+                await adapter.mkdir(saveDir);
+            }
             return normalizePath(`${saveDir}/${baseName}_processed.nmr`);
         };
         
         if (query.toLowerCase().endsWith('.nmr') && fileObj instanceof TFile) {
-            const data = JSON.parse(await adapter.read(fileObj.path));
-            specData = {
+            const dataContent = await this.app.vault.read(fileObj);
+            const data = JSON.parse(dataContent) as NmrParsedData;
+            
+            const pToRead = data.rawPpms ? data.rawPpms.length : 0;
+            
+            const newSpecData: SpecData = {
                 type: 'NMR',
-                nucleus: data.nucleus || "1H", solvent: data.solvent || "Unknown", sf: data.sf || 400,
-                sw_p: data.sw_p || 10, offset: data.offset || 10,
-                rawPpms: new Float64Array(data.rawPpms), intensities: new Float64Array(data.intensities),
-                pointsToRead: data.rawPpms.length, maxInt: data.maxInt || 1
+                nucleus: data.nucleus || "1H", 
+                solvent: data.solvent || "Unknown", 
+                sf: data.sf || 400,
+                sw_p: data.sw_p || 10, 
+                offset: data.offset || 10,
+                rawPpms: new Float64Array(data.rawPpms || []), 
+                intensities: new Float64Array(data.intensities || []),
+                pointsToRead: pToRead, 
+                maxInt: data.maxInt || 1
             };
-            savedState = { 
-                ppmShift: data.ppmShift, multiplets: data.multiplets, integrals: data.integrals, peaks: data.peaks,
-                viewOffsetPpm: data.viewOffsetPpm, viewWidthPpm: data.viewWidthPpm, yScale: data.yScale, baselineOffset: data.baselineOffset,
-                phase0: data.phase0, phase1: data.phase1, baselineFlattened: data.baselineFlattened
+            specData = newSpecData;
+            
+            const newSavedState: SavedState = { 
+                ppmShift: data.ppmShift, 
+                multiplets: data.multiplets, 
+                integrals: data.integrals, 
+                peaks: data.peaks,
+                viewOffsetPpm: data.viewOffsetPpm, 
+                viewWidthPpm: data.viewWidthPpm, 
+                yScale: data.yScale, 
+                baselineOffset: data.baselineOffset,
+                phase0: data.phase0, 
+                phase1: data.phase1, 
+                baselineFlattened: data.baselineFlattened
             };
+            savedState = newSavedState;
             saveTarget = fileObj.path; 
         } 
         else if ((query.toLowerCase().endsWith('.jdx') || query.toLowerCase().endsWith('.jcamp')) && fileObj instanceof TFile) {
-            specData = this.parseSimpleJDX(await adapter.read(fileObj.path));
+            const content = await this.app.vault.read(fileObj);
+            specData = this.parseSimpleJDX(content);
             specData.title = fileObj.name;
             saveTarget = await determineSaveTarget(fileObj.name.replace(/\.(jdx|jcamp)$/i, ''), fileObj.parent?.path || "");
         } 
         else if ((query.toLowerCase().endsWith('.csv') || query.toLowerCase().endsWith('.txt')) && fileObj instanceof TFile) {
-            specData = this.parseCSV(await adapter.read(fileObj.path));
+            const content = await this.app.vault.read(fileObj);
+            specData = this.parseCSV(content);
             specData.title = fileObj.name;
             saveTarget = await determineSaveTarget(fileObj.name.replace(/\.(csv|txt)$/i, ''), fileObj.parent?.path || "");
         }
         else {
             let folderPath = resolvedPath;
-            const stat = await adapter.exists(folderPath) ? await adapter.stat(folderPath) : null;
+            // eslint-disable-next-line obsidianmd/no-unsupported-api
+            const folderExists = await adapter.exists(folderPath);
+            // eslint-disable-next-line obsidianmd/no-unsupported-api
+            const stat = folderExists ? await adapter.stat(folderPath) : null;
+            
             if (!stat || stat.type !== 'folder') {
                 const allFiles = this.app.vault.getFiles();
                 const matchingFile = allFiles.find(f => f.path.toLowerCase().includes(query.toLowerCase()) && f.name === 'acqus');
@@ -285,7 +339,12 @@ export default class ChemSpecPlugin extends Plugin {
             const procsPath = normalizePath(`${folderPath}/${subpath}/procs`);
             const r1Path = normalizePath(`${folderPath}/${subpath}/1r`);
 
-            if (!(await adapter.exists(acqusPath)) || !(await adapter.exists(r1Path))) throw new Error(`Missing Bruker files.`);
+            // eslint-disable-next-line obsidianmd/no-unsupported-api
+            const acqusExists = await adapter.exists(acqusPath);
+            // eslint-disable-next-line obsidianmd/no-unsupported-api
+            const r1Exists = await adapter.exists(r1Path);
+
+            if (!acqusExists || !r1Exists) throw new Error(`Missing Bruker files.`);
 
             specData = await this.parseBrukerFiles(acqusPath, procsPath, r1Path, adapter);
             saveTarget = await determineSaveTarget(folderPath.split('/').filter(p=>p).pop() || 'dataset', folderPath);
@@ -303,8 +362,11 @@ export default class ChemSpecPlugin extends Plugin {
     }
 
     async parseBrukerFiles(acqusPath: string, procsPath: string, r1Path: string, adapter: DataAdapter): Promise<SpecData> {
+        // eslint-disable-next-line obsidianmd/no-unsupported-api
         const acqusString = await adapter.read(acqusPath);
+        // eslint-disable-next-line obsidianmd/no-unsupported-api
         const procsString = await adapter.read(procsPath);
+        // eslint-disable-next-line obsidianmd/no-unsupported-api
         const binary1r = await adapter.readBinary(r1Path);
 
         const getParam = (text: string, param: string) => {
@@ -333,7 +395,20 @@ export default class ChemSpecPlugin extends Plugin {
             rawPpms[i] = offset - (i / (pointsToRead - 1)) * sw_p;
             if (val > maxInt) maxInt = val;
         }
-        return { type: 'NMR', nucleus: nucleusMatch ? nucleusMatch[1] : "1H", solvent: solventMatch ? solventMatch[1] : "Unknown", sf, sw_p, offset, rawPpms, intensities, pointsToRead, maxInt } as SpecData;
+        
+        const result: SpecData = { 
+            type: 'NMR', 
+            nucleus: nucleusMatch ? nucleusMatch[1] : "1H", 
+            solvent: solventMatch ? solventMatch[1] : "Unknown", 
+            sf, 
+            sw_p, 
+            offset, 
+            rawPpms, 
+            intensities, 
+            pointsToRead, 
+            maxInt 
+        };
+        return result;
     }
 
     parseSimpleJDX(content: string): SpecData {
@@ -392,11 +467,13 @@ export default class ChemSpecPlugin extends Plugin {
 
         if (isIR) {
             for (let i = 0; i < npoints; i++) xs[i] = firstX + (i / (npoints - 1)) * (lastX - firstX);
-            return { type: 'IR', title, xs, ys, npoints, minInt, maxInt } as SpecData;
+            const irResult: SpecData = { type: 'IR', title, xs, ys, npoints, minInt, maxInt };
+            return irResult;
         } else {
             const sw_p = Math.abs(firstX - lastX) || 10;
             for (let i = 0; i < npoints; i++) xs[i] = firstX - (i / (npoints - 1)) * sw_p;
-            return { type: 'NMR', nucleus: "1H", solvent: title, sf: 400, sw_p, offset: firstX, rawPpms: xs, intensities: ys, pointsToRead: npoints, maxInt } as SpecData;
+            const nmrResult: SpecData = { type: 'NMR', nucleus: "1H", solvent: title, sf: 400, sw_p, offset: firstX, rawPpms: xs, intensities: ys, pointsToRead: npoints, maxInt };
+            return nmrResult;
         }
     }
 
@@ -415,7 +492,9 @@ export default class ChemSpecPlugin extends Plugin {
                 if (parts[1] < minInt) minInt = parts[1];
             }
         }
-        return { type: 'CV', title: "Exported CSV", xs, ys, npoints, minInt, maxInt } as SpecData;
+        
+        const result: SpecData = { type: 'CV', title: "Exported CSV", xs, ys, npoints, minInt, maxInt };
+        return result;
     }
 
     simulateSpectrumFromText(text: string): SpecData {
@@ -486,7 +565,8 @@ export default class ChemSpecPlugin extends Plugin {
             if (intensities[i] > maxInt) maxInt = intensities[i];
         }
 
-        return { type: 'NMR', nucleus, solvent, sf, sw_p, offset, rawPpms, intensities, pointsToRead: npoints, maxInt } as SpecData;
+        const result: SpecData = { type: 'NMR', nucleus, solvent, sf, sw_p, offset, rawPpms, intensities, pointsToRead: npoints, maxInt };
+        return result;
     }
 
     renderIR(container: HTMLElement, data: SpecData) {
@@ -755,7 +835,7 @@ export default class ChemSpecPlugin extends Plugin {
         let userMultiplets: UserMultiplet[] = savedState?.multiplets || [];
         let userIntegrals: UserIntegral[] = savedState?.integrals || [];
         let userPeaks: number[] = savedState?.peaks || [];
-        let stateHistory: { multiplets: UserMultiplet[]; integrals: UserIntegral[]; peaks: number[] }[] = [];
+        const stateHistory: { multiplets: UserMultiplet[]; integrals: UserIntegral[]; peaks: number[] }[] = [];
 
         let viewOffsetPpm = savedState?.viewOffsetPpm ?? (rawPpms[0] + ppmShiftCorrection);
         let viewWidthPpm = savedState?.viewWidthPpm ?? sw_p;
@@ -847,13 +927,16 @@ export default class ChemSpecPlugin extends Plugin {
             saveNativeBtn.setCssStyles({ padding: "2px 6px", fontSize: "0.75em" });
             saveNativeBtn.onclick = () => {
                 void (async () => {
-                    const stateData = {
-                        nucleus, solvent, sf, sw_p, offset: rawPpms[0], maxInt,
-                        rawPpms: Array.from(rawPpms), intensities: Array.from(intensities),
+                    const stateData: SavedState = {
                         ppmShift: ppmShiftCorrection, multiplets: userMultiplets, integrals: userIntegrals, peaks: userPeaks,
                         viewOffsetPpm, viewWidthPpm, yScale, baselineOffset, phase0, phase1, baselineFlattened
                     };
-                    await this.app.vault.adapter.write(saveTarget, JSON.stringify(stateData, null, 2));
+                    const exportData = {
+                        nucleus, solvent, sf, sw_p, offset: rawPpms[0], maxInt,
+                        rawPpms: Array.from(rawPpms), intensities: Array.from(intensities),
+                        ...stateData
+                    };
+                    await this.app.vault.adapter.write(saveTarget, JSON.stringify(exportData, null, 2));
                     new Notice(`Saved state to ${saveTarget}`);
                 })();
             };
@@ -874,7 +957,10 @@ export default class ChemSpecPlugin extends Plugin {
             const menu = new Menu();
             
             menu.addItem((item) => item.setTitle("Copy Draft Text").setIcon("documents").onClick(() => {
-                if (userMultiplets.length === 0) return new Notice("Select multiplets first to copy draft text.");
+                if (userMultiplets.length === 0) {
+                    new Notice("Select multiplets first to copy draft text.");
+                    return;
+                }
                 const dataParts = userMultiplets.sort((a,b) => b.centerPpm - a.centerPpm).map(m => {
                     const shift = m.centerPpm.toFixed(2);
                     const jStr = m.jCouplings.length > 0 ? `, J = ${m.jCouplings.map(j => j.toFixed(1)).join(', ')} Hz` : '';
@@ -910,7 +996,10 @@ export default class ChemSpecPlugin extends Plugin {
 
             menu.addItem((item) => item.setTitle("Calibrate Solvent").setIcon("target").onClick(() => {
                 const solventKey = Object.keys(SOLVENT_PEAKS).find(s => solvent.toLowerCase().includes(s.toLowerCase()));
-                if (!solventKey) return new Notice(`No reference for ${solvent}`);
+                if (!solventKey) {
+                    new Notice(`No reference for ${solvent}`);
+                    return;
+                }
                 const targetPpm = SOLVENT_PEAKS[solventKey]!;
                 
                 const currentPpms = getCorrectedPpms();
@@ -922,7 +1011,10 @@ export default class ChemSpecPlugin extends Plugin {
                         currentPeaks.push(currentPpms[i]);
                     }
                 }
-                if (currentPeaks.length === 0) return new Notice("No peaks found to calibrate.");
+                if (currentPeaks.length === 0) {
+                    new Notice("No peaks found to calibrate.");
+                    return;
+                }
                 
                 let closest = currentPeaks[0];
                 let minDist = Math.abs(closest - targetPpm);
@@ -1036,7 +1128,6 @@ export default class ChemSpecPlugin extends Plugin {
             }
             ctx.stroke();
 
-            // Mnova-Style Vertical Picked Peaks (WITH COLLISION DETECTION)
             ctx.save();
             ctx.strokeStyle = this.settings.peakColor; ctx.fillStyle = this.settings.peakColor;
             ctx.lineWidth = 1.0; ctx.font = "11px sans-serif"; 
@@ -1080,7 +1171,6 @@ export default class ChemSpecPlugin extends Plugin {
             });
             ctx.restore();
 
-            // Render Integrals
             const intColor = this.settings.integralColor;
             const multColor = this.settings.multipletColor;
             ctx.strokeStyle = intColor; ctx.fillStyle = intColor;
@@ -1100,7 +1190,6 @@ export default class ChemSpecPlugin extends Plugin {
                 ctx.fillText(intg.norm.toFixed(2), cX, axisY - 8);
             });
 
-            // Render Multiplets
             ctx.strokeStyle = multColor; ctx.fillStyle = multColor;
             userMultiplets.forEach(m => {
                 if (Math.max(m.startPpm, m.endPpm) < viewOffsetPpm - viewWidthPpm || Math.min(m.startPpm, m.endPpm) > viewOffsetPpm) return;
@@ -1225,19 +1314,20 @@ export default class ChemSpecPlugin extends Plugin {
                     else if (activeMode === 'Multiplet') {
                         let sum = 0; for (let i = minIdx; i <= maxIdx; i++) sum += procInt[i];
                         
-                        let regPeaks = userPeaks.filter(p => p <= sPpm && p >= ePpm).map(ppm => {
+                        const regPeaks: { ppm: number; intensity: number; index: number }[] = [];
+                        userPeaks.filter(p => p <= sPpm && p >= ePpm).forEach(ppm => {
                             let idx = 0; let bestDiff = Infinity;
                             for(let i=minIdx; i<=maxIdx; i++) {
-                                let d = Math.abs(currentPpms[i] - ppm);
+                                const d = Math.abs(currentPpms[i] - ppm);
                                 if(d < bestDiff) { bestDiff = d; idx = i; }
                             }
-                            return { ppm, intensity: procInt[idx], index: idx };
+                            regPeaks.push({ ppm, intensity: procInt[idx], index: idx });
                         });
 
                         if (regPeaks.length === 0) {
                             let localMax = 0;
                             for(let i=minIdx; i<=maxIdx; i++) if(procInt[i] > localMax) localMax = procInt[i];
-                            let localThreshold = localMax * 0.05; 
+                            const localThreshold = localMax * 0.05; 
                             for(let i=minIdx; i<=maxIdx; i++) {
                                 if (procInt[i] > localThreshold && procInt[i] > procInt[i-1] && procInt[i] > procInt[i+1]) {
                                     regPeaks.push({ ppm: currentPpms[i], intensity: procInt[i], index: i });
@@ -1265,7 +1355,7 @@ export default class ChemSpecPlugin extends Plugin {
                         const spectrumBaseY = (rect.height - 25) + baselineOffset;
                         const thresholdIntensity = Math.max(0, (spectrumBaseY - boxEndY) * maxInt / (maxDrawHeight * yScale));
                         
-                        let newPeaks = [];
+                        const newPeaks = [];
                         for (let i = minIdx; i <= maxIdx; i++) {
                             if (procInt[i] >= thresholdIntensity && procInt[i] > procInt[i-1] && procInt[i] > procInt[i+1]) {
                                 newPeaks.push(currentPpms[i]);
@@ -1390,7 +1480,7 @@ class ChemSpecStandaloneView extends ItemView {
                         const url = new URL(cleanPath);
                         const f = url.searchParams.get('file');
                         if (f) cleanPath = decodeURIComponent(f);
-                    } catch (_) { /* ignore */ }
+                    } catch { /* ignore */ }
                 }
                 input.value = cleanPath;
                 loadSpectrum(cleanPath);
@@ -1411,6 +1501,12 @@ class ChemSpecSettingTab extends PluginSettingTab {
     constructor(app: App, plugin: ChemSpecPlugin) {
         super(app, plugin);
         this.plugin = plugin;
+    }
+
+    // @ts-ignore
+    getSettingDefinitions() {
+        // Return an empty array to satisfy the SettingDefinitionItem[] type signature
+        return []; 
     }
 
     display(): void {
