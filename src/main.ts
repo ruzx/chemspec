@@ -250,10 +250,10 @@ export default class ChemSpecPlugin extends Plugin {
         if (leaves.length === 0) {
             const leaf = workspace.getLeaf(true);
             void leaf.setViewState({ type: VIEW_TYPE_CHEMSPEC_APP }).then(() => {
-                workspace.revealLeaf(leaf);
+                workspace.setActiveLeaf(leaf, { focus: true });
             });
         } else {
-            workspace.revealLeaf(leaves[0]);
+            workspace.setActiveLeaf(leaves[0], { focus: true });
         }
     }
 
@@ -855,6 +855,12 @@ export default class ChemSpecPlugin extends Plugin {
             for (let i = 0; i < pointsToRead; i++) corrected[i] = rawPpms[i] + ppmShiftCorrection;
             return corrected;
         };
+        
+        const saveStateToHistory = () => {
+            const snapshotData = JSON.stringify({ multiplets: userMultiplets, integrals: userIntegrals, peaks: userPeaks });
+            const snapshotParsed = JSON.parse(snapshotData) as typeof stateHistory[0];
+            stateHistory.push(snapshotParsed);
+        };
 
         let activeMode = 'Pan', isDragging = false, isBoxDragging = false;
         let dragStartX = 0, dragStartY = 0, dragStartOffset = 0, dragStartBaseline = 0;
@@ -985,7 +991,7 @@ export default class ChemSpecPlugin extends Plugin {
                 }
             }));
             menu.addItem((item) => item.setTitle("Clear All").setIcon("trash").onClick(() => {
-                stateHistory.push(JSON.parse(JSON.stringify({ multiplets: userMultiplets, integrals: userIntegrals, peaks: userPeaks })));
+                saveStateToHistory();
                 userMultiplets = []; userIntegrals = []; userPeaks = [];
                 window.requestAnimationFrame(draw);
             }));
@@ -1293,7 +1299,7 @@ export default class ChemSpecPlugin extends Plugin {
                 isBoxDragging = false;
                 const rect = canvasContainer.getBoundingClientRect();
                 if (Math.abs(boxStartX - boxEndX) > 5) {
-                    stateHistory.push(JSON.parse(JSON.stringify({ multiplets: userMultiplets, integrals: userIntegrals, peaks: userPeaks })));
+                    saveStateToHistory();
                     const p1 = viewOffsetPpm - (boxStartX / rect.width) * viewWidthPpm;
                     const p2 = viewOffsetPpm - (boxEndX / rect.width) * viewWidthPpm;
                     const sPpm = Math.max(p1, p2); const ePpm = Math.min(p1, p2);
