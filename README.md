@@ -1,6 +1,11 @@
 # chemspec
 An interactive, offline viewer for NMR, FT-IR, and analytical chemistry spectra directly inside your electronic lab notebook.
 
+## Quick demo:
+
+<img width="800" height="759" alt="ChemSpeck qdemo" src="https://github.com/user-attachments/assets/63ef2ed3-6bb9-4804-acd6-c313f3450138" />
+
+
 **ChemSpec Viewer** is a fast, offline, and universally compatible spectrum viewer built explicitly for synthetic chemists inside Obsidian.
 
 It is designed to be the perfect companion to the **ChemEdit** plugin, allowing you to drag-and-drop raw analytical data directly into your electronic lab notebook (ELN) and seamlessly interact with it.
