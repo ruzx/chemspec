@@ -122,7 +122,7 @@ export default class ChemSpecPlugin extends Plugin {
         this.addSettingTab(new ChemSpecSettingTab(this.app, this));
 
         this.registerView(VIEW_TYPE_CHEMSPEC_APP, (leaf) => new ChemSpecStandaloneView(leaf, this));
-        this.addRibbonIcon('activity', 'Open ChemSpec Viewer', () => { void this.activateAppView(); });
+        this.addRibbonIcon('activity', 'Open ChemSpec Viewer', () => { this.activateAppView(); });
 
         this.registerView(VIEW_TYPE_CHEMSPEC_FILE, (leaf) => new ChemSpecFileEmbedView(leaf, this));
         this.registerExtensions(['nmr', 'jdx', 'jcamp', 'csv', 'txt'], VIEW_TYPE_CHEMSPEC_FILE);
@@ -154,8 +154,9 @@ export default class ChemSpecPlugin extends Plugin {
                 void (async () => {
                     try {
                         await this.resolveAndRenderSpectrum(query.trim(), container, status);
-                    } catch (error) {
-                        status.setText(`Error: ${error}`);
+                    } catch (err: unknown) {
+                        const msg = err instanceof Error ? err.message : String(err);
+                        status.setText(`Error: ${msg}`);
                         status.setCssStyles({ color: "var(--text-error)" });
                     }
                 })();
@@ -167,9 +168,10 @@ export default class ChemSpecPlugin extends Plugin {
             try {
                 const specData = this.simulateSpectrumFromText(source);
                 this.renderNMR(container, specData, null, "", "Simulated PubNMR");
-            } catch (error) {
+            } catch (err: unknown) {
                 container.empty();
-                const errorDiv = container.createDiv({ text: `Failed to simulate spectrum: ${error}`, cls: "chemspec-error-message" });
+                const msg = err instanceof Error ? err.message : String(err);
+                const errorDiv = container.createDiv({ text: `Failed to simulate spectrum: ${msg}`, cls: "chemspec-error-message" });
                 errorDiv.setCssStyles({ padding: "15px", color: "var(--text-error)" });
             }
         });
@@ -232,23 +234,27 @@ export default class ChemSpecPlugin extends Plugin {
             void (async () => {
                 try {
                     await this.resolveAndRenderSpectrum(file.path, wrapper, loadingDiv);
-                } catch (err) {
-                    loadingDiv.setText(`Error: ${err}`);
+                } catch (err: unknown) {
+                    const msg = err instanceof Error ? err.message : String(err);
+                    loadingDiv.setText(`Error: ${msg}`);
                     loadingDiv.setCssStyles({ color: "var(--text-error)" });
                 }
             })();
         });
     }
 
-    async activateAppView() {
+    activateAppView() {
         const { workspace } = this.app;
-        let leaf = workspace.getLeavesOfType(VIEW_TYPE_CHEMSPEC_APP)[0];
-        if (!leaf) {
-            // eslint-disable-next-line obsidianmd/no-unsupported-api
-            leaf = workspace.getLeaf('tab');
-            await leaf.setViewState({ type: VIEW_TYPE_CHEMSPEC_APP });
+        const leaves = workspace.getLeavesOfType(VIEW_TYPE_CHEMSPEC_APP);
+        
+        if (leaves.length === 0) {
+            const leaf = workspace.getLeaf(true);
+            void leaf.setViewState({ type: VIEW_TYPE_CHEMSPEC_APP }).then(() => {
+                workspace.revealLeaf(leaf);
+            });
+        } else {
+            workspace.revealLeaf(leaves[0]);
         }
-        workspace.revealLeaf(leaf);
     }
 
     async resolveAndRenderSpectrum(query: string, container: HTMLElement, statusEl: HTMLElement | null = null) {
@@ -264,10 +270,8 @@ export default class ChemSpecPlugin extends Plugin {
 
         const determineSaveTarget = async (baseName: string, defaultDir: string) => {
             const saveDir = this.settings.saveFolder ? normalizePath(this.settings.saveFolder) : defaultDir;
-            // eslint-disable-next-line obsidianmd/no-unsupported-api
             const dirExists = await adapter.exists(saveDir);
             if (this.settings.saveFolder && !dirExists) {
-                // eslint-disable-next-line obsidianmd/no-unsupported-api
                 await adapter.mkdir(saveDir);
             }
             return normalizePath(`${saveDir}/${baseName}_processed.nmr`);
@@ -323,9 +327,7 @@ export default class ChemSpecPlugin extends Plugin {
         }
         else {
             let folderPath = resolvedPath;
-            // eslint-disable-next-line obsidianmd/no-unsupported-api
             const folderExists = await adapter.exists(folderPath);
-            // eslint-disable-next-line obsidianmd/no-unsupported-api
             const stat = folderExists ? await adapter.stat(folderPath) : null;
             
             if (!stat || stat.type !== 'folder') {
@@ -339,9 +341,7 @@ export default class ChemSpecPlugin extends Plugin {
             const procsPath = normalizePath(`${folderPath}/${subpath}/procs`);
             const r1Path = normalizePath(`${folderPath}/${subpath}/1r`);
 
-            // eslint-disable-next-line obsidianmd/no-unsupported-api
             const acqusExists = await adapter.exists(acqusPath);
-            // eslint-disable-next-line obsidianmd/no-unsupported-api
             const r1Exists = await adapter.exists(r1Path);
 
             if (!acqusExists || !r1Exists) throw new Error(`Missing Bruker files.`);
@@ -362,11 +362,8 @@ export default class ChemSpecPlugin extends Plugin {
     }
 
     async parseBrukerFiles(acqusPath: string, procsPath: string, r1Path: string, adapter: DataAdapter): Promise<SpecData> {
-        // eslint-disable-next-line obsidianmd/no-unsupported-api
         const acqusString = await adapter.read(acqusPath);
-        // eslint-disable-next-line obsidianmd/no-unsupported-api
         const procsString = await adapter.read(procsPath);
-        // eslint-disable-next-line obsidianmd/no-unsupported-api
         const binary1r = await adapter.readBinary(r1Path);
 
         const getParam = (text: string, param: string) => {
@@ -981,8 +978,8 @@ export default class ChemSpecPlugin extends Plugin {
             menu.addSeparator();
 
             menu.addItem((item) => item.setTitle("Undo").setIcon("undo").onClick(() => {
-                if (stateHistory.length > 0) {
-                    const prevState = stateHistory.pop()!;
+                const prevState = stateHistory.pop();
+                if (prevState) {
                     userMultiplets = prevState.multiplets; userIntegrals = prevState.integrals; userPeaks = prevState.peaks;
                     window.requestAnimationFrame(draw);
                 }
@@ -1000,7 +997,11 @@ export default class ChemSpecPlugin extends Plugin {
                     new Notice(`No reference for ${solvent}`);
                     return;
                 }
-                const targetPpm = SOLVENT_PEAKS[solventKey]!;
+                
+                const targetPpm = SOLVENT_PEAKS[solventKey];
+                if (targetPpm === undefined) {
+                    return;
+                }
                 
                 const currentPpms = getCorrectedPpms();
                 const procInt = getProcessedIntensities();
@@ -1355,7 +1356,7 @@ export default class ChemSpecPlugin extends Plugin {
                         const spectrumBaseY = (rect.height - 25) + baselineOffset;
                         const thresholdIntensity = Math.max(0, (spectrumBaseY - boxEndY) * maxInt / (maxDrawHeight * yScale));
                         
-                        const newPeaks = [];
+                        const newPeaks: number[] = [];
                         for (let i = minIdx; i <= maxIdx; i++) {
                             if (procInt[i] >= thresholdIntensity && procInt[i] > procInt[i-1] && procInt[i] > procInt[i+1]) {
                                 newPeaks.push(currentPpms[i]);
@@ -1387,7 +1388,11 @@ export default class ChemSpecPlugin extends Plugin {
         window.setTimeout(draw, 100);
     }
 
-    async loadSettings() { this.settings = Object.assign({}, DEFAULT_SETTINGS, await this.loadData()); }
+    async loadSettings() { 
+        const savedData: unknown = await this.loadData();
+        const parsed = (typeof savedData === "object" && savedData !== null) ? savedData as Partial<ChemSpecSettings> : {};
+        this.settings = Object.assign({}, DEFAULT_SETTINGS, parsed);
+    }
     async saveSettings() { await this.saveData(this.settings); }
 }
 
@@ -1412,9 +1417,10 @@ class ChemSpecFileEmbedView extends FileView {
 
         try {
             await this.plugin.resolveAndRenderSpectrum(file.path, container);
-        } catch (e) {
+        } catch (err: unknown) {
             container.empty();
-            container.createDiv({ text: `Failed to load view: ${e}` }).setCssStyles({ color: "var(--text-error)", padding: "20px" });
+            const msg = err instanceof Error ? err.message : String(err);
+            container.createDiv({ text: `Failed to load view: ${msg}` }).setCssStyles({ color: "var(--text-error)", padding: "20px" });
         }
     }
 }
@@ -1459,8 +1465,9 @@ class ChemSpecStandaloneView extends ItemView {
             void (async () => {
                 try {
                     await this.plugin.resolveAndRenderSpectrum(path.trim(), viewerCard, status);
-                } catch (err) {
-                    status.setText(String(err));
+                } catch (err: unknown) {
+                    const msg = err instanceof Error ? err.message : String(err);
+                    status.setText(msg);
                     status.setCssStyles({ color: "var(--text-error)" });
                 }
             })();
@@ -1489,10 +1496,6 @@ class ChemSpecStandaloneView extends ItemView {
             }
         });
     }
-
-    async onClose() {
-        // cleanup routine if necessary
-    }
 }
 
 class ChemSpecSettingTab extends PluginSettingTab {
@@ -1503,9 +1506,7 @@ class ChemSpecSettingTab extends PluginSettingTab {
         this.plugin = plugin;
     }
 
-    // @ts-ignore
-    getSettingDefinitions() {
-        // Return an empty array to satisfy the SettingDefinitionItem[] type signature
+    public getSettingDefinitions() {
         return []; 
     }
 
