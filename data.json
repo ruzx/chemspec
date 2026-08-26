@@ -1,0 +1,22 @@
+{
+  "canvasHeight": 450,
+  "lineColor": "#ef4444",
+  "integralColor": "#22c55e",
+  "multipletColor": "#3b82f6",
+  "peakColor": "#eab308",
+  "lineWidth": 1.2,
+  "numTicks": 10,
+  "ppmDecimals": 2,
+  "showMetadata": true,
+  "showSolventLines": true,
+  "pdataSubpath": "pdata/1",
+  "saveFolder": "NMRproc",
+  "hotkeyPan": "p",
+  "hotkeyZoom": "z",
+  "hotkeyIntegrate": "i",
+  "hotkeyMultiplet": "m",
+  "hotkeyPeak": "k",
+  "showPeakLabels": false,
+  "showIntegrals": true,
+  "showMultiplets": true
+}
