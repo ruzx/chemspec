@@ -1,10 +1,10 @@
 # chemspec
-
 An interactive, offline viewer for NMR, FT-IR, and analytical chemistry spectra directly inside your electronic lab notebook.
 
 ## Quick demo:
 
 <img width="800" height="759" alt="ChemSpeck qdemo" src="https://github.com/user-attachments/assets/63ef2ed3-6bb9-4804-acd6-c313f3450138" />
+
 
 **Bring analytical chemistry to Obsidian..**
 
@@ -12,7 +12,28 @@ ChemSpec is an offline, interactive viewer for NMR, FT-IR, and analytical chemis
 
 Created to use it alongside **ChemEdit** ELN to process raw analytical data, integrate peaks, and simulate spectra natively in your vault.
 
-### Demo
+
+### What's New (v1.0.7)
+*   **NMR Stacking:** Drag & drop multiple spectra onto the standalone viewer to stack/overlay them.
+NMR stacking screenshot:
+<img width="1003" height="567" alt="image" src="https://github.com/user-attachments/assets/bdf3a027-16aa-446f-b208-23f55cf38626" />
+NMR Overlay:
+<img width="1486" height="276" alt="image" src="https://github.com/user-attachments/assets/c2480476-ba68-491f-9161-57fc6987b622" />
+
+*   **Fixed CV Plotting:** CV rendering with a full bounding box, inward-facing ticks, bold serif fonts, and high-res trace rendering.
+
+<img width="1566" height="848" alt="image" src="https://github.com/user-attachments/assets/f50ef34e-a771-42b3-9f28-3efe96608cf0" />
+
+*   **Electrochemistry Tools:** Added one-click **"Auto Fc Calc"** ($E_{1/2}$ and $\Delta E$ shifting) and **"Find Peaks"** ($E_{pa}$, $E_{pc}$ detection and labeling) directly on the CV canvas.
+*   **Smart NMR Labels:** Peak labels now dynamically hide when overlapping to prevent unreadable "walls of text" on zoom-out.
+*   **SVG Export Fixes:** Publication SVG exports now  mirror the canvas, including collision-aware peaks, multiplets, and integrals.
+
+Settings preview:
+
+<img width="804" height="658" alt="image" src="https://github.com/user-attachments/assets/315f6672-568b-4a73-a717-01850c585eb2" />
+
+
+
 
 ## Features
 
@@ -35,6 +56,7 @@ Drop a spectrum file into your vault and embed it using Obsidian's standard synt
 ![[compound_1.nmr]]
 ![[ir_spectrum.jcamp]]
 ![[cv_trace.csv]]
+
 ```
 
 ### 2. Standalone Workspace
@@ -52,7 +74,6 @@ reference_spectrum.jdx
 ```
 
 ```
-
 ```
 
 ### 4. Text-to-Spectrum (PubNMR)
@@ -65,7 +86,6 @@ Simulate a spectrum from experimental text:
 ```
 
 ```
-
 ```
 
 ---
@@ -103,8 +123,8 @@ Thanks to the open-source cheminformatics community[:
 
 ## Related Plugins
 
-| Plugin                                                             | Description                                                                           |
-| ------------------------------------------------------------------ | ------------------------------------------------------------------------------------- |
-| **[ChemEdit](https://github.com/ruzx/obsidian-chemedit)**          | Natively draw reactions, calculate stoichiometry, and manage ELN entries.             |
-| [Chem](https://github.com/Acylation/obsidian-chem)                 | Render **SMILES** structures locally using SmilesDrawer and RDKit.js                  |
+| Plugin | Description |
+| --- | --- |
+| **[ChemEdit](https://github.com/ruzx/obsidian-chemedit)** | Natively draw reactions, calculate stoichiometry, and manage ELN entries. |
+| [Chem](https://github.com/Acylation/obsidian-chem) | Render **SMILES** structures locally using SmilesDrawer and RDKit.js|
 | [LaTeX Suite](https://github.com/artisticat1/obsidian-latex-suite) | Write chemistry equations easily with LaTeX packages such as `mhchem` and `chemfig`[. |
