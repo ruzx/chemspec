@@ -1,5 +1,5 @@
-import { App, Plugin, normalizePath, Notice, ItemView, WorkspaceLeaf, FileView, TFile } from 'obsidian';
-import { ChemSpecSettings, SpecData, SavedState, NmrParsedData } from './types';
+import { Plugin, normalizePath, Notice, ItemView, WorkspaceLeaf, FileView, TFile } from 'obsidian';
+import { ChemSpecSettings, SpecData, SavedState, NmrParsedData, SpectrumLoadResult } from './types';
 import { DEFAULT_SETTINGS, ChemSpecSettingTab } from './settings';
 import { parseBrukerFiles, parseSimpleJDX, parseCVFile, simulateSpectrumFromText } from './parsers';
 import { renderIR, renderCV, renderNMR } from './renderers';
@@ -159,7 +159,7 @@ export default class ChemSpecPlugin extends Plugin {
         }
     }
 
-    async loadSpectrumData(query: string): Promise<{specData: SpecData, savedState: SavedState | null, saveTarget: string, resolvedPath: string}> {
+    async loadSpectrumData(query: string): Promise<SpectrumLoadResult> {
         const adapter = this.app.vault.adapter;
         let resolvedPath = normalizePath(query);
         let specData: SpecData | null = null, savedState: SavedState | null = null, saveTarget = "";
@@ -185,20 +185,18 @@ export default class ChemSpecPlugin extends Plugin {
             
             const pToRead = data.rawPpms ? data.rawPpms.length : 0;
             
-            const newSpecData: SpecData = {
+            specData = {
                 type: 'NMR', title: fileObj.name, nucleus: data.nucleus || "1H", solvent: data.solvent || "Unknown", 
                 sf: data.sf || 400, sw_p: data.sw_p || 10, offset: data.offset || 10,
                 rawPpms: new Float64Array(data.rawPpms || []), intensities: new Float64Array(data.intensities || []),
                 pointsToRead: pToRead, maxInt: data.maxInt || 1
             };
-            specData = newSpecData;
             
-            const newSavedState: SavedState = { 
+            savedState = { 
                 ppmShift: data.ppmShift, multiplets: data.multiplets, integrals: data.integrals, peaks: data.peaks,
                 viewOffsetPpm: data.viewOffsetPpm, viewWidthPpm: data.viewWidthPpm, yScale: data.yScale, 
                 baselineOffset: data.baselineOffset, phase0: data.phase0, phase1: data.phase1, baselineFlattened: data.baselineFlattened
             };
-            savedState = newSavedState;
             saveTarget = fileObj.path; 
         } 
         else if ((query.toLowerCase().endsWith('.jdx') || query.toLowerCase().endsWith('.jcamp')) && fileObj instanceof TFile) {
@@ -295,7 +293,7 @@ class ChemSpecStandaloneView extends ItemView {
     getIcon() { return "activity"; }
 
     async onOpen() {
-        const container = this.containerEl.children[1];
+        const container = this.containerEl.children[1] as HTMLElement;
         container.empty();
 
         const searchContainer = container.createDiv();
@@ -334,7 +332,15 @@ class ChemSpecStandaloneView extends ItemView {
             const fileRef = e.dataTransfer?.getData("text/plain") || e.dataTransfer?.getData("application/vnd.obsidian.file-path");
             if (fileRef) {
                 let cleanPath = fileRef;
-                if (cleanPath.includes('obsidian://')) { try { const url = new URL(cleanPath); const f = url.searchParams.get('file'); if (f) cleanPath = decodeURIComponent(f); } catch { } }
+                if (cleanPath.includes('obsidian://')) { 
+                    try { 
+                        const url = new URL(cleanPath); 
+                        const f = url.searchParams.get('file'); 
+                        if (f) cleanPath = decodeURIComponent(f); 
+                    } catch (err) { 
+                        console.debug("Invalid obsidian URI", err); 
+                    } 
+                }
                 input.value = cleanPath; loadSpectrum(cleanPath);
             } else { new Notice("Drag a folder or file directly from the Obsidian file explorer tree."); }
         });

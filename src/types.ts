@@ -75,6 +75,14 @@ export interface NmrParsedData {
     baselineOffset?: number; phase0?: number; phase1?: number; baselineFlattened?: boolean;
 }
 
+// NEW: Typed response to eliminate 'any' warnings
+export interface SpectrumLoadResult {
+    specData: SpecData;
+    savedState: SavedState | null;
+    saveTarget: string;
+    resolvedPath: string;
+}
+
 export const SOLVENT_PEAKS: Record<string, number> = {
     'CDCl3': 7.26, 'DMSO': 2.50, 'CD3OD': 3.31, 'CD3CN': 1.94, 'Acetone': 2.05, 'D2O': 4.79, 'Benzene': 7.16
 };

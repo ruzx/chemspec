@@ -29,24 +29,52 @@ export class ChemSpecSettingTab extends PluginSettingTab {
         this.plugin = plugin;
     }
 
+    // Required by Obsidian API 1.13.0+ to clear the Search API warning
+    public getSettingDefinitions() {
+        return [];
+    }
+
     display(): void {
         const { containerEl } = this;
         containerEl.empty();
 
-        containerEl.createEl('h2', { text: 'ChemSpec Settings' });
+        // Native Obsidian heading API
+        new Setting(containerEl).setName('ChemSpec Settings').setHeading();
         
+        // Native DOM building instead of innerHTML
         const helpDiv = containerEl.createDiv({ cls: 'setting-item-description' });
         helpDiv.setCssStyles({ paddingBottom: "15px", borderBottom: "1px solid var(--background-modifier-border)", marginBottom: "15px" });
-        helpDiv.innerHTML = `
-            <b>Quick How-To:</b><br/>
-            • <b>Embeds:</b> Type <code>![[spectrum.jdx]]</code> directly in any note.<br/>
-            • <b>NMR Stacking:</b> Open a spectrum in the viewer, then drag & drop another file onto the canvas.<br/>
-            • <b>CV Peaks:</b> "Find Peaks" detects true local redox waves (ignoring scan edges).<br/>
-            • <b>Hotkeys:</b> Hover over the viewer and press P (Pan), Z (Zoom), I (Integrate), M (Multiplet), or K (Peak).<br/>
-            <br/>
-            Found a bug or need a feature? 
-            <a href="https://github.com/ruzx/chemspec/issues" target="_blank">Report it on ruzx/chemspec GitHub!</a>
-        `;
+        
+        helpDiv.createEl('b', { text: 'Quick How-To:' });
+        helpDiv.createEl('br');
+        
+        const line1 = helpDiv.createDiv();
+        line1.createSpan({ text: '• ' });
+        line1.createEl('b', { text: 'Embeds:' });
+        line1.createSpan({ text: ' Type ' });
+        line1.createEl('code', { text: '![[spectrum.jdx]]' });
+        line1.createSpan({ text: ' directly in any note.' });
+
+        const line2 = helpDiv.createDiv();
+        line2.createSpan({ text: '• ' });
+        line2.createEl('b', { text: 'NMR Stacking:' });
+        line2.createSpan({ text: ' Open a spectrum in the viewer, then drag & drop another file onto the canvas.' });
+
+        const line3 = helpDiv.createDiv();
+        line3.createSpan({ text: '• ' });
+        line3.createEl('b', { text: 'CV Peaks:' });
+        line3.createSpan({ text: ' "Find Peaks" detects true local redox waves.' });
+
+        const line4 = helpDiv.createDiv();
+        line4.createSpan({ text: '• ' });
+        line4.createEl('b', { text: 'Hotkeys:' });
+        line4.createSpan({ text: ' Hover over the viewer and press P (Pan), Z (Zoom), I (Integrate), M (Multiplet), or K (Peak).' });
+
+        helpDiv.createEl('br');
+        helpDiv.createSpan({ text: 'Found a bug or need a feature? ' });
+        const helpLink = helpDiv.createEl('a', { text: 'Report it on ruzx chemspec GitHub!' });
+        helpLink.href = "https://github.com/ruzx/chemspec/issues";
+        helpLink.target = "_blank";
 
         new Setting(containerEl)
             .setName('Supported File Extensions')

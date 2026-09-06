@@ -1,5 +1,5 @@
 import { App, Menu, Notice, MenuItem } from 'obsidian';
-import { SpecData, SavedState, ChemSpecSettings, UserMultiplet, UserIntegral, SOLVENT_PEAKS } from './types';
+import { SpecData, SavedState, ChemSpecSettings, UserMultiplet, UserIntegral, SOLVENT_PEAKS, SpectrumLoadResult } from './types';
 
 export function renderIR(container: HTMLElement, data: SpecData, settings: ChemSpecSettings) {
     const xs = data.xs || new Float64Array(); const ys = data.ys || new Float64Array();
@@ -135,7 +135,6 @@ export function renderCV(container: HTMLElement, data: SpecData, settings: ChemS
     shiftInput.step = "0.01";
     shiftInput.onchange = () => { fcShift = parseFloat(shiftInput.value) || 0; updateViewData(); };
 
-    // Smart Local Extrema Finder
     const findTruePeaks = () => {
         let startIdx = 0, endIdx = npoints;
         if (selectedCycle > 0 && selectedCycle <= numCycles) {
@@ -147,7 +146,6 @@ export function renderCV(container: HTMLElement, data: SpecData, settings: ChemS
 
         if (len < 10) return null;
 
-        // Smooth data slightly to prevent noise spikes
         const smoothYs = new Float64Array(len);
         for(let i=0; i<len; i++) {
             let sum = 0, count = 0;
@@ -158,21 +156,17 @@ export function renderCV(container: HTMLElement, data: SpecData, settings: ChemS
         let maxLocalI = -Infinity, minLocalI = Infinity;
         let epa = segXs[0], epc = segXs[0];
         
-        // Ignore the first and last 5% of the sweep where solvent limits/capacitive spikes occur
         const margin = Math.floor(len * 0.05); 
 
         for(let i = margin; i < len - margin; i++) {
-            // Local Max (Oxidation)
             if (smoothYs[i] > smoothYs[i-1] && smoothYs[i] > smoothYs[i+1] && smoothYs[i] > maxLocalI) {
                 maxLocalI = smoothYs[i]; epa = segXs[i];
             }
-            // Local Min (Reduction)
             if (smoothYs[i] < smoothYs[i-1] && smoothYs[i] < smoothYs[i+1] && smoothYs[i] < minLocalI) {
                 minLocalI = smoothYs[i]; epc = segXs[i];
             }
         }
 
-        // Fallbacks if no true local peak exists (e.g. purely resistive/capacitive scan)
         if (maxLocalI === -Infinity) {
             for(let i=margin; i<len-margin; i++) { if(smoothYs[i] > maxLocalI) { maxLocalI = smoothYs[i]; epa = segXs[i]; } }
         }
@@ -189,7 +183,6 @@ export function renderCV(container: HTMLElement, data: SpecData, settings: ChemS
         const peaks = findTruePeaks();
         if (!peaks) { new Notice("Not enough data to find peaks."); return; }
         
-        // We do not apply shift to the displayed labels here (so it shows raw applied potential relative to current shift axis)
         detectedPeaks = [ { x: peaks.epa - fcShift, y: peaks.maxI, type: 'Epa' }, { x: peaks.epc - fcShift, y: peaks.minI, type: 'Epc' } ];
         window.requestAnimationFrame(draw);
     };
@@ -355,7 +348,7 @@ export function renderCV(container: HTMLElement, data: SpecData, settings: ChemS
     const resizeObserver = new ResizeObserver(() => window.requestAnimationFrame(draw)); resizeObserver.observe(canvasContainer);
 }
 
-export function renderNMR(container: HTMLElement, specData: SpecData, savedState: SavedState | null, saveTarget: string, originalPath: string, settings: ChemSpecSettings, app: App, loadSpectrumData: (path: string) => Promise<any>) {
+export function renderNMR(container: HTMLElement, specData: SpecData, savedState: SavedState | null, saveTarget: string, originalPath: string, settings: ChemSpecSettings, app: App, loadSpectrumData: (path: string) => Promise<SpectrumLoadResult>) {
     const nucleus = specData.nucleus || "1H"; const solvent = specData.solvent || "Unknown";
     const sf = specData.sf || 400; const sw_p = specData.sw_p || 10;
     const rawPpms = specData.rawPpms || new Float64Array(); const intensities = specData.intensities || new Float64Array();
@@ -401,7 +394,8 @@ export function renderNMR(container: HTMLElement, specData: SpecData, savedState
     
     const saveStateToHistory = () => {
         const snapshotData = JSON.stringify({ multiplets: userMultiplets, integrals: userIntegrals, peaks: userPeaks });
-        stateHistory.push(JSON.parse(snapshotData));
+        const parsed = JSON.parse(snapshotData) as { multiplets: UserMultiplet[]; integrals: UserIntegral[]; peaks: number[] };
+        stateHistory.push(parsed);
     };
 
     let activeMode = 'Pan', isDragging = false, isBoxDragging = false;
@@ -466,31 +460,45 @@ export function renderNMR(container: HTMLElement, specData: SpecData, savedState
         });
         
         const currentFrom = viewOffsetPpm.toFixed(4); const currentTo = (viewOffsetPpm - viewWidthPpm).toFixed(4);
-        dialog.innerHTML = `
-            <div style="font-weight: 600; font-size: 0.9em; border-bottom: 1px solid var(--background-modifier-border); padding-bottom: 4px;">Manual Zoom</div>
-            <div style="display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: 0.85em;">
-                <label>From (ppm):</label><input type="number" id="zoom-from" value="${currentFrom}" style="width: 80px; padding: 2px 4px;">
-            </div>
-            <div style="display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: 0.85em;">
-                <label>To (ppm):</label><input type="number" id="zoom-to" value="${currentTo}" style="width: 80px; padding: 2px 4px;">
-            </div>
-            <div style="display: flex; justify-content: flex-end; gap: 6px; margin-top: 4px;">
-                <button id="zoom-cancel" style="padding: 4px 8px; font-size: 0.85em;">Cancel</button>
-                <button id="zoom-ok" style="padding: 4px 8px; font-size: 0.85em; background: var(--interactive-accent); color: var(--text-on-accent);">OK</button>
-            </div>
-        `;
         
-        dialog.addEventListener('pointerdown', (e) => e.stopPropagation()); dialog.addEventListener('wheel', (e) => e.stopPropagation()); dialog.addEventListener('dblclick', (e) => e.stopPropagation());
-        dialog.querySelector('#zoom-cancel')?.addEventListener('click', () => dialog.remove());
-        dialog.querySelector('#zoom-ok')?.addEventListener('click', () => {
-            const from = parseFloat((dialog.querySelector('#zoom-from') as HTMLInputElement).value);
-            const to = parseFloat((dialog.querySelector('#zoom-to') as HTMLInputElement).value);
+        const titleDiv = dialog.createDiv();
+        titleDiv.setCssStyles({ fontWeight: "600", fontSize: "0.9em", borderBottom: "1px solid var(--background-modifier-border)", paddingBottom: "4px" });
+        titleDiv.setText("Manual Zoom");
+
+        const fromRow = dialog.createDiv();
+        fromRow.setCssStyles({ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "10px", fontSize: "0.85em", marginTop: "5px" });
+        fromRow.createEl("label", { text: "From (ppm):" });
+        const fromInput = fromRow.createEl("input", { type: "number", value: currentFrom });
+        fromInput.setCssStyles({ width: "80px", padding: "2px 4px" });
+
+        const toRow = dialog.createDiv();
+        toRow.setCssStyles({ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "10px", fontSize: "0.85em" });
+        toRow.createEl("label", { text: "To (ppm):" });
+        const toInput = toRow.createEl("input", { type: "number", value: currentTo });
+        toInput.setCssStyles({ width: "80px", padding: "2px 4px" });
+
+        const btnRow = dialog.createDiv();
+        btnRow.setCssStyles({ display: "flex", justifyContent: "flex-end", gap: "6px", marginTop: "4px" });
+        
+        const cancelBtn = btnRow.createEl("button", { text: "Cancel" });
+        cancelBtn.setCssStyles({ padding: "4px 8px", fontSize: "0.85em" });
+
+        const okBtn = btnRow.createEl("button", { text: "OK" });
+        okBtn.setCssStyles({ padding: "4px 8px", fontSize: "0.85em", background: "var(--interactive-accent)", color: "var(--text-on-accent)" });
+
+        dialog.addEventListener('pointerdown', (e) => e.stopPropagation()); 
+        dialog.addEventListener('wheel', (e) => e.stopPropagation()); 
+        dialog.addEventListener('dblclick', (e) => e.stopPropagation());
+        
+        cancelBtn.addEventListener('click', () => dialog.remove());
+        okBtn.addEventListener('click', () => {
+            const from = parseFloat(fromInput.value);
+            const to = parseFloat(toInput.value);
             if (!isNaN(from) && !isNaN(to)) { viewOffsetPpm = Math.max(from, to); viewWidthPpm = Math.abs(from - to); window.requestAnimationFrame(draw); }
             dialog.remove();
         });
         
-        const input = dialog.querySelector('#zoom-from') as HTMLInputElement;
-        if (input) { input.focus(); input.select(); }
+        fromInput.focus(); fromInput.select();
     };
 
     if (saveTarget) {
@@ -689,7 +697,7 @@ export function renderNMR(container: HTMLElement, specData: SpecData, savedState
 
         ctx.save(); ctx.strokeStyle = settings.peakColor; ctx.fillStyle = settings.peakColor; ctx.lineWidth = 1.0; ctx.font = "11px sans-serif"; ctx.textAlign = "left"; ctx.textBaseline = "middle";
         
-        // Smart Collision Detection Peak Labeling
+        // Smart Collision Detection
         const sortedPeaks = [...userPeaks].sort((a, b) => b - a);
         let lastLabelX = -999;
         const minLabelSpacing = 14; 
@@ -854,7 +862,7 @@ export function renderNMR(container: HTMLElement, specData: SpecData, savedState
     canvasContainer.addEventListener("drop", (e) => {
         e.preventDefault(); e.stopPropagation(); const fileRef = e.dataTransfer?.getData("text/plain") || e.dataTransfer?.getData("application/vnd.obsidian.file-path");
         if (fileRef) {
-            let cleanPath = fileRef; if (cleanPath.includes('obsidian://')) { try { const url = new URL(cleanPath); const f = url.searchParams.get('file'); if (f) cleanPath = decodeURIComponent(f); } catch { } }
+            let cleanPath = fileRef; if (cleanPath.includes('obsidian://')) { try { const url = new URL(cleanPath); const f = url.searchParams.get('file'); if (f) cleanPath = decodeURIComponent(f); } catch (err) { console.debug(err); } }
             void (async () => {
                 try {
                     const { specData: newSpec } = await loadSpectrumData(cleanPath);
