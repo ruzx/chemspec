@@ -1,10 +1,10 @@
 # chemspec
+
 An interactive, offline viewer for NMR, FT-IR, and analytical chemistry spectra directly inside your electronic lab notebook.
 
 ## Quick demo:
 
 <img width="800" height="759" alt="ChemSpeck qdemo" src="https://github.com/user-attachments/assets/63ef2ed3-6bb9-4804-acd6-c313f3450138" />
-
 
 **Bring analytical chemistry to Obsidian..**
 
@@ -35,7 +35,6 @@ Drop a spectrum file into your vault and embed it using Obsidian's standard synt
 ![[compound_1.nmr]]
 ![[ir_spectrum.jcamp]]
 ![[cv_trace.csv]]
-
 ```
 
 ### 2. Standalone Workspace
@@ -53,6 +52,7 @@ reference_spectrum.jdx
 ```
 
 ```
+
 ```
 
 ### 4. Text-to-Spectrum (PubNMR)
@@ -65,6 +65,7 @@ Simulate a spectrum from experimental text:
 ```
 
 ```
+
 ```
 
 ---
@@ -102,8 +103,8 @@ Thanks to the open-source cheminformatics community[:
 
 ## Related Plugins
 
-| Plugin | Description |
-| --- | --- |
-| **[ChemEdit](https://github.com/ruzx/obsidian-chemedit)** | Natively draw reactions, calculate stoichiometry, and manage ELN entries. |
-| [Chem](https://github.com/Acylation/obsidian-chem) | Render **SMILES** structures locally using SmilesDrawer and RDKit.js|
+| Plugin                                                             | Description                                                                           |
+| ------------------------------------------------------------------ | ------------------------------------------------------------------------------------- |
+| **[ChemEdit](https://github.com/ruzx/obsidian-chemedit)**          | Natively draw reactions, calculate stoichiometry, and manage ELN entries.             |
+| [Chem](https://github.com/Acylation/obsidian-chem)                 | Render **SMILES** structures locally using SmilesDrawer and RDKit.js                  |
 | [LaTeX Suite](https://github.com/artisticat1/obsidian-latex-suite) | Write chemistry equations easily with LaTeX packages such as `mhchem` and `chemfig`[. |
