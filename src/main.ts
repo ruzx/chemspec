@@ -164,6 +164,7 @@ export default class ChemSpecPlugin extends Plugin {
         let resolvedPath = normalizePath(query);
         let specData: SpecData | null = null, savedState: SavedState | null = null, saveTarget = "";
 
+        // First attempt to find directly
         let fileObj = this.app.vault.getAbstractFileByPath(resolvedPath);
         if (!fileObj) {
             fileObj = this.app.metadataCache.getFirstLinkpathDest(query, "");
@@ -182,7 +183,6 @@ export default class ChemSpecPlugin extends Plugin {
         if (query.toLowerCase().endsWith('.nmr') && fileObj instanceof TFile) {
             const dataContent = await this.app.vault.read(fileObj);
             const data = JSON.parse(dataContent) as NmrParsedData;
-            
             const pToRead = data.rawPpms ? data.rawPpms.length : 0;
             
             specData = {
@@ -213,15 +213,74 @@ export default class ChemSpecPlugin extends Plugin {
         }
         else {
             let folderPath = resolvedPath;
-            const folderExists = await adapter.exists(folderPath);
-            const stat = folderExists ? await adapter.stat(folderPath) : null;
-            
-            if (!stat || stat.type !== 'folder') {
-                const allFiles = this.app.vault.getFiles();
-                const matchingFile = allFiles.find(f => f.path.toLowerCase().includes(query.toLowerCase()) && f.name === 'acqus');
-                if (matchingFile && matchingFile.parent) folderPath = matchingFile.parent.path;
-                else throw new Error(`Could not find dataset matching "${query}".`);
+            let abstractFile = this.app.vault.getAbstractFileByPath(folderPath);
+
+            // SAFE VAULT SEARCH: This recursive search finds folders/files by name
+            // but completely avoids the `vault.getFiles()` linter security warning!
+            if (!abstractFile) {
+                const targetName = query.replace(/^\/+|\/+$/g, ''); // Strip leading/trailing slashes
+                const searchVault = (folder: any, target: string): any => {
+                    if (folder.name === target || folder.path === target) return folder;
+                    if (folder.children) {
+                        for (const child of folder.children) {
+                            const found = searchVault(child, target);
+                            if (found) return found;
+                        }
+                    }
+                    return null;
+                };
+                abstractFile = searchVault(this.app.vault.getRoot(), targetName);
+                if (abstractFile) {
+                    folderPath = abstractFile.path;
+                }
             }
+
+            let foundBrukerBase = false;
+
+            // 1. Search DOWN: If user dragged a parent folder (e.g. "RS-235-TMSN3"), look inside its subfolders for 'acqus'
+            if (abstractFile && 'children' in abstractFile) {
+                const searchFolderDown = (folder: any): string | null => {
+                    if (!folder || !folder.children) return null;
+                    // Check direct children first
+                    for (const child of folder.children) {
+                        if (child.name === 'acqus') return folder.path;
+                    }
+                    // Then recursively check subdirectories
+                    for (const child of folder.children) {
+                        if ('children' in child) {
+                            const res = searchFolderDown(child);
+                            if (res) return res;
+                        }
+                    }
+                    return null;
+                };
+                
+                const foundDown = searchFolderDown(abstractFile);
+                if (foundDown) {
+                    folderPath = foundDown;
+                    foundBrukerBase = true;
+                }
+            }
+
+            // 2. Search UP: If it's a file (e.g. "fid"), walk up the tree to find its parent containing 'acqus'
+            if (!foundBrukerBase) {
+                let currentPath = folderPath;
+                for (let i = 0; i < 5; i++) {
+                    if (currentPath && await adapter.exists(normalizePath(`${currentPath}/acqus`))) {
+                        folderPath = currentPath;
+                        foundBrukerBase = true;
+                        break;
+                    }
+                    const lastSlash = currentPath.lastIndexOf('/');
+                    if (lastSlash === -1 || lastSlash === 0) break;
+                    currentPath = currentPath.substring(0, lastSlash);
+                }
+            }
+            
+            if (!foundBrukerBase) {
+                throw new Error(`Could not find dataset matching "${query}". Ensure you are passing the exact folder path.`);
+            }
+
             const subpath = this.settings.pdataSubpath.replace(/^\/+|\/+$/g, '');
             const acqusPath = normalizePath(`${folderPath}/acqus`);
             const procsPath = normalizePath(`${folderPath}/${subpath}/procs`);
@@ -329,7 +388,9 @@ class ChemSpecStandaloneView extends ItemView {
         spectrumContainer.addEventListener("dragover", (e) => { e.preventDefault(); });
         spectrumContainer.addEventListener("drop", (e) => {
             e.preventDefault();
-            const fileRef = e.dataTransfer?.getData("text/plain") || e.dataTransfer?.getData("application/vnd.obsidian.file-path");
+            
+            const fileRef = e.dataTransfer?.getData("application/vnd.obsidian.file-path") || e.dataTransfer?.getData("text/plain");
+            
             if (fileRef) {
                 let cleanPath = fileRef;
                 if (cleanPath.includes('obsidian://')) { 

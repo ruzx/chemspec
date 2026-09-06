@@ -38,12 +38,9 @@ export class ChemSpecSettingTab extends PluginSettingTab {
         const { containerEl } = this;
         containerEl.empty();
 
-        // Native Obsidian heading API
-        new Setting(containerEl).setName('ChemSpec Settings').setHeading();
-        
         // Native DOM building instead of innerHTML
         const helpDiv = containerEl.createDiv({ cls: 'setting-item-description' });
-        helpDiv.setCssStyles({ paddingBottom: "15px", borderBottom: "1px solid var(--background-modifier-border)", marginBottom: "15px" });
+        helpDiv.setCssStyles({ paddingBottom: "15px", borderBottom: "1px solid var(--background-modifier-border)", marginBottom: "15px", marginTop: "10px" });
         
         helpDiv.createEl('b', { text: 'Quick How-To:' });
         helpDiv.createEl('br');
@@ -72,7 +69,7 @@ export class ChemSpecSettingTab extends PluginSettingTab {
 
         helpDiv.createEl('br');
         helpDiv.createSpan({ text: 'Found a bug or need a feature? ' });
-        const helpLink = helpDiv.createEl('a', { text: 'Report it on ruzx chemspec GitHub!' });
+        const helpLink = helpDiv.createEl('a', { text: 'Report it on the ruzx ChemSpec GitHub!' });
         helpLink.href = "https://github.com/ruzx/chemspec/issues";
         helpLink.target = "_blank";
 
