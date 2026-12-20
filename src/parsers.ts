@@ -1,193 +1,367 @@
-import { DataAdapter } from 'obsidian';
-import { SpecData } from './types';
+// ─────────────────────────────────────────────────────────────
+//  Text / binary spectrum formats: JCAMP-DX, delimited XY, SPC
+// ─────────────────────────────────────────────────────────────
+import { SpecKind, Spectrum } from './types';
+import { isMonotonic } from './processing';
 
-export async function parseBrukerFiles(acqusPath: string, procsPath: string, r1Path: string, adapter: DataAdapter): Promise<SpecData> {
-    const acqusString = await adapter.read(acqusPath);
-    const procsString = await adapter.read(procsPath);
-    const binary1r = await adapter.readBinary(r1Path);
+const AXIS: Record<SpecKind, { x: string; y: string; rev: boolean }> = {
+    NMR: { x: 'Chemical shift (ppm)', y: 'Intensity', rev: true },
+    IR: { x: 'Wavenumber (cm⁻¹)', y: 'Transmittance (%)', rev: true },
+    RAMAN: { x: 'Raman shift (cm⁻¹)', y: 'Intensity', rev: false },
+    UVVIS: { x: 'Wavelength (nm)', y: 'Absorbance', rev: false },
+    MS: { x: 'm/z', y: 'Relative abundance', rev: false },
+    XRD: { x: '2θ (°)', y: 'Intensity (counts)', rev: false },
+    CV: { x: 'Potential (V)', y: 'Current', rev: false },
+    CHROM: { x: 'Retention time (min)', y: 'Intensity', rev: false },
+    XY: { x: 'x', y: 'y', rev: false },
+};
 
-    const getParam = (text: string, param: string) => {
-        const match = text.match(new RegExp(`##\\$${param}\\s*=\\s*([-\\d.]+)`, 'i'));
-        return match ? parseFloat(match[1]) : 0;
+export function makeSpectrum(kind: SpecKind, x: Float64Array, y: Float64Array, init: Partial<Spectrum>): Spectrum {
+    const ax = AXIS[kind];
+    return {
+        kind, x, y, title: 'Spectrum', source: '', format: '', meta: [],
+        xLabel: ax.x, yLabel: ax.y, xReversed: ax.rev, ...init,
+    };
+}
+
+// ── JCAMP-DX ─────────────────────────────────────────────────
+type Tok = { t: 'abs' | 'dif' | 'dup'; v: number };
+
+const SQZ: Record<string, number> = { '@': 0, A: 1, B: 2, C: 3, D: 4, E: 5, F: 6, G: 7, H: 8, I: 9, a: -1, b: -2, c: -3, d: -4, e: -5, f: -6, g: -7, h: -8, i: -9 };
+const DIF: Record<string, number> = { '%': 0, J: 1, K: 2, L: 3, M: 4, N: 5, O: 6, P: 7, Q: 8, R: 9, j: -1, k: -2, l: -3, m: -4, n: -5, o: -6, p: -7, q: -8, r: -9 };
+const DUP: Record<string, number> = { S: 1, T: 2, U: 3, V: 4, W: 5, X: 6, Y: 7, Z: 8, s: 9 };
+
+function tokenizeAsdf(line: string): Tok[] {
+    const out: Tok[] = [];
+    let i = 0; const n = line.length;
+    while (i < n) {
+        const ch = line[i];
+        if (ch === ' ' || ch === '\t' || ch === ',' || ch === ';') { i++; continue; }
+        if (ch === '$' && line[i + 1] === '$') break; // comment
+        let t: Tok['t'], lead: string;
+        if (/[0-9.+-]/.test(ch)) { t = 'abs'; lead = ch === '+' ? '' : ch; i++;
+            let s = lead;
+            while (i < n) {
+                const c = line[i];
+                if (/[0-9.]/.test(c)) { s += c; i++; }
+                else if ((c === 'E' || c === 'e') && /[0-9]/.test(s.slice(-1)) && /^[+-]?[0-9]/.test(line.substring(i + 1, i + 3))) {
+                    s += 'e'; i++; if (line[i] === '+' || line[i] === '-') { s += line[i]; i++; }
+                } else break;
+            }
+            const v = parseFloat(s); if (!isNaN(v)) out.push({ t, v });
+            continue;
+        }
+        let base: number | undefined;
+        if ((base = SQZ[ch]) !== undefined) t = 'abs';
+        else if ((base = DIF[ch]) !== undefined) t = 'dif';
+        else if ((base = DUP[ch]) !== undefined) t = 'dup';
+        else { i++; continue; }
+        i++;
+        let digits = '';
+        while (i < n && /[0-9]/.test(line[i])) digits += line[i++];
+        const neg = base < 0 || Object.is(base, -0);
+        const mag = Math.abs(base);
+        let v = parseFloat(String(mag) + digits);
+        if (t === 'abs' || t === 'dif') { if (neg) v = -v; }
+        out.push({ t, v });
+    }
+    return out;
+}
+
+/** Decode an (X++(Y..Y)) block including SQZ/DIF/DUP and DIF y-checks. */
+export function decodeXYData(lines: string[]): number[] {
+    const ys: number[] = [];
+    let prevDif = false;
+    for (const raw of lines) {
+        const line = raw.trim();
+        if (!line || line.startsWith('##')) continue;
+        const toks = tokenizeAsdf(line);
+        if (toks.length < 2) continue;
+        const vals: number[] = [];
+        let last = NaN, lastDiff = 0, lastWasDif = false;
+        for (let k = 1; k < toks.length; k++) {
+            const tk = toks[k];
+            if (tk.t === 'abs') { last = tk.v; vals.push(last); lastWasDif = false; }
+            else if (tk.t === 'dif') { last = (isNaN(last) ? (ys.length ? ys[ys.length - 1] : 0) : last) + tk.v; lastDiff = tk.v; vals.push(last); lastWasDif = true; }
+            else { for (let r = 1; r < tk.v; r++) { last = lastWasDif ? last + lastDiff : last; vals.push(last); } }
+        }
+        if (prevDif && vals.length && ys.length && Math.abs(vals[0] - ys[ys.length - 1]) <= Math.abs(ys[ys.length - 1]) * 1e-6 + 1e-9) vals.shift();
+        prevDif = lastWasDif;
+        for (const v of vals) ys.push(v);
+    }
+    return ys;
+}
+
+function ldrs(block: string): Map<string, string> {
+    const map = new Map<string, string>();
+    const re = /^##([^=]+)=(.*)$/gm; let m: RegExpExecArray | null;
+    while ((m = re.exec(block)) !== null) {
+        const key = m[1].trim().toUpperCase().replace(/[\s_-]/g, '');
+        if (!map.has(key)) map.set(key, m[2].trim());
+    }
+    return map;
+}
+
+const num = (s: string | undefined, d = NaN) => { if (s === undefined) return d; const v = parseFloat(s.split(/[,\s]/).filter((t) => t)[0]); return isNaN(v) ? d : v; };
+
+function kindFromJcamp(dt: string, xu: string): SpecKind {
+    const d = dt.toUpperCase(), u = xu.toUpperCase();
+    if (d.includes('NMR')) return 'NMR';
+    if (d.includes('RAMAN')) return 'RAMAN';
+    if (d.includes('INFRARED') || /\bIR\b/.test(d)) return 'IR';
+    if (d.includes('UV') || d.includes('VIS')) return 'UVVIS';
+    if (d.includes('MASS')) return 'MS';
+    if (d.includes('X-RAY') || d.includes('XRD')) return 'XRD';
+    if (u.includes('1/CM')) return 'IR';
+    if (u.includes('NANOMETER') || u === 'NM') return 'UVVIS';
+    if (u.includes('M/Z')) return 'MS';
+    if (u === 'PPM' || u === 'HZ') return 'NMR';
+    return 'XY';
+}
+
+export function parseJcamp(text: string): Spectrum {
+    // pick the first block with data (LINK files contain several)
+    const blocks = text.split(/(?=##TITLE=)/i).filter((b) => /##(XYDATA|XYPOINTS|PEAK\s*TABLE|NTUPLES|DATA\s*TABLE)=/i.test(b));
+    if (!blocks.length) throw new Error('No ##XYDATA, ##XYPOINTS, ##PEAK TABLE or ##NTUPLES block found.');
+    const block = blocks.find((b) => /##(XYDATA|NTUPLES)=/i.test(b)) || blocks[0];
+    const L = ldrs(block);
+    const title = L.get('TITLE') || 'JCAMP-DX';
+    const xu = (L.get('XUNITS') || '').toUpperCase();
+    const yu = (L.get('YUNITS') || '').toUpperCase();
+    let kind = kindFromJcamp(L.get('DATATYPE') || '', xu);
+    const sf = num(L.get('.OBSERVEFREQUENCY'), num(L.get('$SFO1'), num(L.get('$BF1'), 400)));
+    const nucleus = (L.get('.OBSERVENUCLEUS') || L.get('$NUC1') || '1H').replace(/[<>^]/g, '').trim();
+    const solvent = (L.get('.SOLVENTNAME') || L.get('$SOLVENT') || '').replace(/[<>]/g, '').trim();
+    let x: number[] = [], y: number[] = [], yi: number[] | undefined;
+    let stick = false;
+
+    const lines = block.split(/\r?\n/);
+    const sectionAfter = (re: RegExp) => {
+        const i = lines.findIndex((l) => re.test(l));
+        if (i < 0) return [] as string[];
+        const out: string[] = [];
+        for (let k = i + 1; k < lines.length; k++) { if (/^##/.test(lines[k].trim())) break; out.push(lines[k]); }
+        return out;
     };
 
-    const nucleusMatch = acqusString.match(/##\$NUC1=\s*<([^>]+)>/i);
-    const solventMatch = acqusString.match(/##\$SOLVENT=\s*<([^>]+)>/i);
-    const sf = getParam(procsString, "SF");           
-    let sw_p = getParam(procsString, "SW_p");       
-    if (sw_p > 1000 || sw_p === 0) sw_p = (getParam(acqusString, "SW_h") > 0) ? getParam(acqusString, "SW_h") / sf : getParam(acqusString, "SW") / sf;
-
-    const dataView = new DataView(binary1r);
-    const pointsToRead = Math.min(getParam(procsString, "SI"), Math.floor(binary1r.byteLength / 4));
-    const intensities = new Float64Array(pointsToRead);
-    const rawPpms = new Float64Array(pointsToRead);
-    
-    let maxInt = 1;
-    const offset = getParam(procsString, "OFFSET");
-    const littleEndian = (getParam(procsString, "BYTORDP") === 0);
-
-    for (let i = 0; i < pointsToRead; i++) {
-        const val = dataView.getInt32(i * 4, littleEndian);
-        intensities[i] = val;
-        rawPpms[i] = offset - (i / (pointsToRead - 1)) * sw_p;
-        if (val > maxInt) maxInt = val;
-    }
-    
-    return { type: 'NMR', nucleus: nucleusMatch ? nucleusMatch[1] : "1H", solvent: solventMatch ? solventMatch[1] : "Unknown", sf, sw_p, offset, rawPpms, intensities, pointsToRead, maxInt };
-}
-
-export function parseSimpleJDX(content: string): SpecData {
-    const getTag = (tag: string) => { const match = content.match(new RegExp(`##${tag}=([^\\n]+)`, 'i')); return match ? match[1].trim() : ""; };
-    
-    const title = getTag("TITLE") || "Imported JDX";
-    const firstX = parseFloat(getTag("FIRSTX")) || 10;
-    const lastX = parseFloat(getTag("LASTX")) || 0;
-    const npoints = parseInt(getTag("NPOINTS")) || 1000;
-    
-    const dataStart = content.search(/##XYDATA=/i);
-    if (dataStart === -1) throw new Error("Could not find valid ##XYDATA block.");
-    const dataBlock = content.substring(content.indexOf('\n', dataStart)).split(/##END=/i)[0];
-    
-    const ys = new Float64Array(npoints);
-    const xs = new Float64Array(npoints);
-    let maxInt = -Infinity; let minInt = Infinity; let dataIdx = 0; let lastY = 0;
-    
-    const dataLines = dataBlock.split('\n');
-    for (let line of dataLines) {
-        line = line.trim();
-        if (!line || line.startsWith('##')) continue;
-        
-        let expanded = line
-            .replace(/@/g, ' 0').replace(/[A-I]/g, m => ' ' + (m.charCodeAt(0) - 64)).replace(/[a-i]/g, m => ' -' + (m.charCodeAt(0) - 96))
-            .replace(/%/g, ' D0').replace(/[J-R]/g, m => ' D' + (m.charCodeAt(0) - 73)).replace(/[j-r]/g, m => ' D-' + (m.charCodeAt(0) - 105))
-            .replace(/(?<![eE\sD])([+-])/g, ' $1'); 
-            
-        const tokens = expanded.split(/\s+/).filter(t => t);
-        if (tokens.length > 1) { 
-            for (let j = 1; j < tokens.length; j++) {
-                if (dataIdx < npoints) {
-                    let token = tokens[j]; let isDif = false;
-                    if (token.startsWith('D')) { isDif = true; token = token.substring(1); }
-                    let val = parseFloat(token);
-                    if (!isNaN(val)) {
-                        if (isDif) val = lastY + val;
-                        ys[dataIdx] = val; lastY = val;
-                        if (val > maxInt) maxInt = val; if (val < minInt) minInt = val;
-                        dataIdx++;
-                    }
-                }
-            }
-        }
-    }
-
-    if (/DATA TYPE=\s*(INFRARED|IR)/i.test(content) || /YUNITS=\s*(TRANSMITTANCE|ABSORBANCE)/i.test(content)) {
-        for (let i = 0; i < npoints; i++) xs[i] = firstX + (i / (npoints - 1)) * (lastX - firstX);
-        return { type: 'IR', title, xs, ys, npoints, minInt, maxInt };
+    if (/##NTUPLES=/i.test(block)) {
+        // NMR SPECTRUM / NMR FID n-tuples (Bruker / MestReNova exports)
+        const rows = (k: string) => (L.get(k) || '').split(',').map((s) => s.trim());
+        const names = rows('VARNAME').map((s) => s.toUpperCase());
+        const firsts = rows('FIRST').map(parseFloat), lasts = rows('LAST').map(parseFloat);
+        const factors = rows('FACTOR').map((s) => parseFloat(s) || 1), dims = rows('VARDIM').map((s) => parseInt(s));
+        const units = rows('UNITS').map((s) => s.toUpperCase());
+        const pages = block.split(/##PAGE=/i).slice(1);
+        const realPg = pages.find((p) => /\(X\+\+\(R\.\.R\)\)/i.test(p));
+        const imagPg = pages.find((p) => /\(X\+\+\(I\.\.I\)\)/i.test(p));
+        const iR = names.findIndex((n) => n.includes('REAL') || n.includes('SPECTRUM'));
+        const iI = names.findIndex((n) => n.includes('IMAG'));
+        const iX = 0;
+        const dataLines = (pg: string | undefined) => {
+            if (!pg) return [] as string[];
+            const ls = pg.split(/\r?\n/); const st = ls.findIndex((l) => /##DATA\s*TABLE=/i.test(l));
+            const out: string[] = []; for (let k = st + 1; k < ls.length; k++) { if (/^##/.test(ls[k].trim())) break; out.push(ls[k]); }
+            return out;
+        };
+        const yr = decodeXYData(dataLines(realPg)).map((v) => v * (factors[iR] || 1));
+        const n = yr.length || dims[iR] || 0;
+        const f = firsts[iX], l = lasts[iX];
+        x = Array.from({ length: n }, (_, i) => f + (i / Math.max(1, n - 1)) * (l - f));
+        if (units[iX] === 'HZ') x = x.map((v) => v / sf);
+        y = yr;
+        if (imagPg) yi = decodeXYData(dataLines(imagPg)).map((v) => v * (factors[iI] || 1));
+        kind = 'NMR';
+    } else if (/##XYDATA=/i.test(block)) {
+        const xf = num(L.get('XFACTOR'), 1), yf = num(L.get('YFACTOR'), 1);
+        const ys = decodeXYData(sectionAfter(/##XYDATA=/i)).map((v) => v * yf);
+        const first = num(L.get('FIRSTX'), NaN), last = num(L.get('LASTX'), NaN);
+        const n = ys.length;
+        if (!isNaN(first) && !isNaN(last)) x = Array.from({ length: n }, (_, i) => first + (i / Math.max(1, n - 1)) * (last - first));
+        else x = Array.from({ length: n }, (_, i) => i * xf);
+        y = ys;
+        if (kind === 'NMR' && xu === 'HZ') x = x.map((v) => v / sf);
     } else {
-        const sw_p = Math.abs(firstX - lastX) || 10;
-        for (let i = 0; i < npoints; i++) xs[i] = firstX - (i / (npoints - 1)) * sw_p;
-        return { type: 'NMR', nucleus: "1H", solvent: title, sf: 400, sw_p, offset: firstX, rawPpms: xs, intensities: ys, pointsToRead: npoints, maxInt };
+        // (XY..XY) point lists – XYPOINTS or PEAK TABLE
+        const isPeak = /##PEAK\s*TABLE=/i.test(block) && !/##XYPOINTS=/i.test(block);
+        const xf = num(L.get('XFACTOR'), 1), yf = num(L.get('YFACTOR'), 1);
+        const body = sectionAfter(isPeak ? /##PEAK\s*TABLE=/i : /##XYPOINTS=/i).join(' ');
+        const pairs = body.split(/[;\s]+/).filter((s) => s.includes(','));
+        for (const p of pairs) { const [a, b] = p.split(',').map(parseFloat); if (!isNaN(a) && !isNaN(b)) { x.push(a * xf); y.push(b * yf); } }
+        stick = isPeak || kind === 'MS';
+        if (kind === 'NMR' && xu === 'HZ') x = x.map((v) => v / sf);
     }
+    if (!y.length) throw new Error('JCAMP file contains no data points.');
+
+    let X = new Float64Array(x), Y = new Float64Array(y);
+    let YI = yi && yi.length === y.length ? new Float64Array(yi) : undefined;
+    // NMR: store high → low ppm
+    if (kind === 'NMR' && X[0] < X[X.length - 1]) { X = X.reverse(); Y = Y.reverse(); if (YI) YI = YI.reverse(); }
+    const s = makeSpectrum(kind, X, Y, { title, format: 'JCAMP-DX', stick, yi: YI });
+    if (kind === 'NMR') { s.sf = sf; s.nucleus = nucleus; s.solvent = solvent || 'Unknown'; }
+    if (kind === 'IR') {
+        const ab = yu.includes('ABSORB');
+        s.yLabel = ab ? 'Absorbance' : yu.includes('TRANSMIT') ? 'Transmittance (%)' : 'Intensity';
+        s.peaksDown = !ab;
+        if (s.peaksDown) { let mx = 0; for (let i = 0; i < Y.length; i++) mx = Math.max(mx, Y[i]); if (mx <= 1.5) { for (let i = 0; i < Y.length; i++) Y[i] *= 100; } }
+    }
+    if (kind === 'MS') { s.stick = true; normalizeMax(s.y, 100); }
+    if (kind === 'UVVIS' && yu.includes('TRANSMIT')) s.yLabel = 'Transmittance (%)';
+    const meta: [string, string][] = [['Title', title], ['Format', 'JCAMP-DX ' + (L.get('JCAMPDX') || '')], ['Data type', L.get('DATATYPE') || '—'],
+        ['Points', String(Y.length)], ['X units', xu || '—'], ['Y units', yu || '—']];
+    for (const [k, label] of [['ORIGIN', 'Origin'], ['OWNER', 'Owner'], ['LONGDATE', 'Date'], ['DATE', 'Date'], ['SPECTROMETER/DATASYSTEM', 'Instrument'], ['SPECTROMETERDATASYSTEM', 'Instrument'], ['SAMPLINGPROCEDURE', 'Sampling'], ['MOLFORM', 'Formula'], ['CASNAME', 'Name'], ['RESOLUTION', 'Resolution']]) {
+        const v = L.get(k); if (v && !meta.some((m) => m[0] === label)) meta.push([label, v]);
+    }
+    if (kind === 'NMR') meta.push(['Nucleus', s.nucleus || ''], ['Frequency', `${sf.toFixed(2)} MHz`], ['Solvent', s.solvent || '']);
+    s.meta = meta;
+    return s;
 }
 
-export function parseCVFile(content: string): SpecData {
-    const lines = content.replace(/^\uFEFF/, '').replace(/\r/g, '').split('\n').filter(l => l.trim().length > 0);
-    const potentials: number[] = []; const currents: number[] = []; let scanRate = 0.1;
-
-    if (lines.length > 0 && (lines[0].includes("Potential applied (V)") || lines[0].includes("WE(1).Current (A)"))) {
-        for (let i = 1; i < lines.length; i++) {
-            const parts = lines[i].split('\t').map(s => parseFloat(s.trim()));
-            if (parts.length >= 3 && !isNaN(parts[0]) && !isNaN(parts[2])) { potentials.push(parts[0]); currents.push(parts[2]); }
-        }
-    } else {
-        let dataStart = 0;
-        for (let i = 0; i < lines.length; i++) {
-            if (lines[i].includes("Scan Rate (V/s)")) { const match = lines[i].match(/=\s*([\d.]+)/); if (match) scanRate = parseFloat(match[1]); }
-            if (lines[i].includes("Potential/V") || lines[i].includes("Potential/V, Current/A")) { dataStart = i + 1; break; }
-        }
-        for (let i = dataStart; i < lines.length; i++) {
-            const parts = lines[i].split(',').map(s => parseFloat(s.trim()));
-            if (parts.length >= 2 && !isNaN(parts[0]) && !isNaN(parts[1])) { potentials.push(parts[0]); currents.push(parts[1]); } 
-            else {
-                const genParts = lines[i].replace(/,/g, '\t').split('\t').map(s => parseFloat(s.trim())).filter(n => !isNaN(n));
-                if (genParts.length >= 2) { potentials.push(genParts[0]); currents.push(genParts[1]); }
-            }
-        }
-    }
-
-    const npoints = potentials.length;
-    const xs = new Float64Array(potentials); const ys = new Float64Array(currents);
-    let maxInt = -Infinity, minInt = Infinity;
-    for (let i = 0; i < npoints; i++) {
-        if (ys[i] > maxInt) maxInt = ys[i]; if (ys[i] < minInt) minInt = ys[i];
-    }
-
-    const breaks = [0]; let currentDir = 0;
-    for (let i = 0; i < npoints - 1; i++) {
-        const diff = Math.round(xs[i + 1] * 1000) - Math.round(xs[i] * 1000);
-        if (diff !== 0) {
-            const dir = Math.sign(diff);
-            if (currentDir !== 0 && dir !== currentDir) breaks.push(i + 1);
-            currentDir = dir;
-        }
-    }
-    breaks.push(npoints);
-    return { type: 'CV', title: "Exported CV", xs, ys, npoints, minInt, maxInt, scanRate, cycleBreaks: breaks };
+function normalizeMax(y: Float64Array, to: number) {
+    let mx = 0; for (let i = 0; i < y.length; i++) mx = Math.max(mx, y[i]);
+    if (mx > 0) for (let i = 0; i < y.length; i++) y[i] = (y[i] / mx) * to;
 }
 
-export function simulateSpectrumFromText(text: string): SpecData {
-    const headerMatch = text.match(/^(\d+[A-Za-z]+)\s*NMR\s*\(([^,]+),\s*([^)]+)\)/i);
-    let nucleus = "1H", sf = 400, solvent = "CDCl3";
-    if (headerMatch) { nucleus = headerMatch[1]; sf = parseFloat(headerMatch[2]) || 400; solvent = headerMatch[3]; }
-
-    const peakRegex = /([\d.]+(?:\s*[-–]\s*[\d.]+)?)\s*\(([^)]+)\)/g;
-    let match; const peaks = [];
-    while ((match = peakRegex.exec(text)) !== null) {
-        const shiftStr = match[1]; const details = match[2];
-        let shift = 0, isRange = false, width = 0.005;
-        if (shiftStr.includes('-') || shiftStr.includes('–')) {
-            const parts = shiftStr.split(/[-–]/).map(s => parseFloat(s.trim()));
-            shift = (parts[0] + parts[1]) / 2; width = Math.abs(parts[0] - parts[1]) / 2; isRange = true;
-        } else { shift = parseFloat(shiftStr); }
-
-        const multMatch = details.match(/^[a-zA-Z]+/); const mult = multMatch ? multMatch[0].toLowerCase() : 'm';
-        const intMatch = details.match(/(\d+(?:\.\d+)?)\s*H/i); const integral = intMatch ? parseFloat(intMatch[1]) : 1;
-        const jMatch = details.match(/J\s*=\s*([\d.,]+)/i); const jHz = jMatch ? parseFloat(jMatch[1].replace(',', '.')) : 0;
-        peaks.push({ shift, mult, integral, jHz, isRange, width });
+// ── delimited text (CSV / TSV / XY / DAT / CV exports) ───────
+export function parseDelimited(text: string, fileName: string): Spectrum {
+    const lines = text.replace(/^﻿/, '').replace(/\r/g, '').split('\n');
+    const sample = lines.filter((l) => l.trim()).slice(0, 200).join('\n');
+    const semi = (sample.match(/;/g) || []).length, tabs = (sample.match(/\t/g) || []).length;
+    const delim: RegExp = tabs > 0 && tabs >= semi ? /\t/ : semi > 0 ? /;/ : /,|\s+/;
+    const decimalComma = semi > 0 && /\d,\d/.test(sample) && delim.source === ';';
+    const header: string[] = []; const rows: number[][] = [];
+    let scanRate: number | undefined;
+    for (const l of lines) {
+        const t = l.trim(); if (!t) continue;
+        const sr = t.match(/scan\s*rate[^=:\d]*[=:]?\s*([\d.]+)/i); if (sr) scanRate = parseFloat(sr[1]);
+        const cells = t.split(delim).map((c) => c.trim()).filter((c, i, a) => c !== '' || a.length < 3);
+        const nums = cells.map((c) => parseFloat(decimalComma ? c.replace(',', '.') : c));
+        const numeric = nums.filter((v) => !isNaN(v)).length;
+        if (numeric >= 2 && numeric >= cells.length * 0.6) rows.push(nums);
+        else if (!rows.length) header.push(t);
     }
+    if (rows.length < 2) throw new Error('No numeric two-column data found.');
+    const head = (header[header.length - 1] || '').split(delim).map((s) => s.trim().toLowerCase());
+    const all = header.join(' ').toLowerCase() + ' ' + fileName.toLowerCase();
 
-    const npoints = 16384;
-    let maxShift = peaks.length > 0 ? Math.max(...peaks.map(p => p.shift)) + 1 : 10;
-    let minShift = peaks.length > 0 ? Math.min(...peaks.map(p => p.shift)) - 1 : 0;
-    const offset = maxShift < 10 ? 10 : maxShift; const sw_p = offset - (minShift > 0 ? 0 : minShift);
-    const intensities = new Float64Array(npoints); const rawPpms = new Float64Array(npoints);
+    let xi = 0, yi = 1;
+    const col = (re: RegExp) => head.findIndex((h) => re.test(h));
+    let kind: SpecKind = 'XY';
+    if (/retention|\brt\b|time\s*[(/[]?\s*min|minutes|chromat|hplc|uplc|\bgc\b|lc-?ms|\bmau\b|\btic\b|\bdad\b/.test(all) && !/potential/.test(all)) kind = 'CHROM';
+    else if (/potential|volt|\be\s*\/?\s*\(?v|we\(\d\)|current/.test(all)) kind = 'CV';
+    else if (/raman/.test(all)) kind = 'RAMAN';
+    else if (/wavenumber|cm-1|cm\^-1|cm⁻¹|1\/cm|ftir|\bir\b|atr/.test(all)) kind = 'IR';
+    else if (/m\/z|mass/.test(all)) kind = 'MS';
+    else if (/2.?theta|2θ|xrd|diffract/.test(all)) kind = 'XRD';
+    else if (/wavelength|\bnm\b|absorb|uv|vis/.test(all)) kind = 'UVVIS';
+    else if (/ppm|nmr/.test(all)) kind = 'NMR';
 
-    for (let i = 0; i < npoints; i++) {
-        rawPpms[i] = offset - (i / (npoints - 1)) * sw_p;
-        intensities[i] = (Math.random() - 0.5) * 0.05; 
+    if (kind === 'CV') {
+        const cx = col(/potential applied|potential|^e\b|volt/); const cy = col(/we\(\d\)\.current|current|^i\b/);
+        if (cx >= 0) xi = cx; if (cy >= 0 && cy !== xi) yi = cy;
     }
+    const X: number[] = [], Y: number[] = [];
+    for (const r of rows) { const a = r[xi], b = r[yi]; if (!isNaN(a) && !isNaN(b)) { X.push(a); Y.push(b); } }
+    const xs = new Float64Array(X), ys = new Float64Array(Y);
 
-    peaks.forEach(p => {
-        const jPpm = p.jHz / sf; const baseW = p.isRange ? p.width : 0.002;
-        let subPeaks: {ppm: number, int: number}[] = [];
+    if (kind === 'XY') {
+        // infer from data shape
+        const mn = Math.min(...X.slice(0, 5000)), mx = Math.max(...X.slice(0, 5000));
+        if (!isMonotonic(xs) && mx - mn < 10) kind = 'CV';
+        else if (mn >= 350 && mx <= 4500 && mx - mn > 1000) kind = 'IR';
+        else if (mn >= 150 && mx <= 1200 && mx - mn > 50) kind = 'UVVIS';
+        else if (mn >= 2 && mx <= 120 && xs.length > 500) kind = 'XRD';
+    }
+    const s = makeSpectrum(kind, xs, ys, { title: fileName, format: 'Delimited text' });
+    if (head.length > Math.max(xi, yi) && head[xi] && head[yi]) {
+        const orig = (header[header.length - 1] || '').split(delim).map((q) => q.trim());
+        if (kind === 'XY' || kind === 'UVVIS' || kind === 'XRD') { s.xLabel = orig[xi] || s.xLabel; s.yLabel = orig[yi] || s.yLabel; }
+    }
+    if (kind === 'IR') {
+        const ab = /absorb/.test(all);
+        s.peaksDown = !ab; s.yLabel = ab ? 'Absorbance' : /transm|%t/.test(all) ? 'Transmittance (%)' : 'Intensity';
+        if (!ab && !/transm|%t/.test(all)) { // guess: values near 100 with dips → transmittance
+            let mean = 0; for (let i = 0; i < ys.length; i++) mean += ys[i]; mean /= ys.length;
+            s.peaksDown = mean > 40 && mean < 110; if (s.peaksDown) s.yLabel = 'Transmittance (%)';
+        }
+    }
+    if (kind === 'MS') { s.stick = xs.length < 3000; normalizeMax(s.y, 100); }
+    if (kind === 'NMR') { s.sf = 400; s.nucleus = '1H'; s.solvent = 'Unknown'; if (xs[0] < xs[xs.length - 1]) { s.x = xs.reverse(); s.y = ys.reverse(); } }
+    if (kind === 'CV') s.cycleBreaks = cvBreaks(xs);
+    if (kind === 'CHROM') {
+        const orig = (header[header.length - 1] || '').split(delim).map((q) => q.trim().replace(/^["']|["']$/g, ''));
+        const ncol = Math.max(...rows.slice(0, 50).map((r) => r.length));
+        const ch: { name: string; y: Float64Array }[] = [];
+        for (let c = 1; c < ncol; c++) {
+            const y = new Float64Array(rows.length); let ok = 0;
+            rows.forEach((r, i) => { const v = r[c]; if (!isNaN(v)) { y[i] = v; ok++; } });
+            if (ok > rows.length * 0.8) ch.push({ name: orig[c] || `Trace ${c}`, y });
+        }
+        if (ch.length) { s.channels = ch; s.y = ch[0].y; s.x = new Float64Array(rows.map((r) => r[0])); }
+        s.yLabel = /mau/i.test(all) ? 'Absorbance (mAU)' : ch[0]?.name || 'Intensity';
+        if (/sec|\(s\)/i.test(orig[0] || '') && !/min/i.test(orig[0] || '')) { s.x = s.x.map((v) => v / 60); }
+    }
+    s.meta = [['File', fileName], ['Format', 'Delimited text'], ['Detected type', kind], ['Points', String(xs.length)]];
+    if (s.channels) s.meta.push(['Traces', s.channels.map((c) => c.name).join(', ')]);
+    if (scanRate) s.meta.push(['Scan rate', `${scanRate} V/s`]);
+    if (header.length) s.meta.push(['Header', header.slice(-3).join(' | ').substring(0, 160)]);
+    return s;
+}
 
-        if (p.mult.includes('s')) subPeaks = [{ppm: p.shift, int: 1}];
-        else if (p.mult.includes('d')) subPeaks = [{ppm: p.shift - jPpm/2, int: 1}, {ppm: p.shift + jPpm/2, int: 1}];
-        else if (p.mult.includes('t')) subPeaks = [{ppm: p.shift - jPpm, int: 1}, {ppm: p.shift, int: 2}, {ppm: p.shift + jPpm, int: 1}];
-        else if (p.mult.includes('q')) subPeaks = [{ppm: p.shift - 1.5*jPpm, int: 1}, {ppm: p.shift - 0.5*jPpm, int: 3}, {ppm: p.shift + 0.5*jPpm, int: 3}, {ppm: p.shift + 1.5*jPpm, int: 1}];
-        else { for(let i=0; i<5; i++) subPeaks.push({ppm: p.shift + (Math.random()-0.5)*(p.isRange ? p.width*2 : 0.05), int: Math.random()}); }
+export function cvBreaks(xs: Float64Array): number[] {
+    const breaks = [0]; let dir = 0; const n = xs.length;
+    const tol = (Math.max(...xs) - Math.min(...xs)) * 1e-4;
+    let anchor = xs[0];
+    for (let i = 1; i < n; i++) {
+        const d = xs[i] - anchor;
+        if (Math.abs(d) <= tol) continue;
+        const s = Math.sign(d);
+        if (dir !== 0 && s !== dir) breaks.push(i - 1);
+        dir = s; anchor = xs[i];
+    }
+    breaks.push(n);
+    return breaks;
+}
 
-        const totalSubInt = subPeaks.reduce((sum, sp) => sum + sp.int, 0);
-        subPeaks.forEach(sp => {
-            const normInt = (sp.int / totalSubInt) * p.integral * 100;
-            for (let i = 0; i < npoints; i++) {
-                const dx = rawPpms[i] - sp.ppm;
-                intensities[i] += normInt * (baseW*baseW) / (dx*dx + baseW*baseW);
-            }
-        });
-    });
+// ── Thermo Galactic SPC (new LSB format) ─────────────────────
+const SPC_X: Record<number, [SpecKind, string]> = {
+    1: ['IR', 'Wavenumber (cm⁻¹)'], 2: ['IR', 'Wavelength (µm)'], 3: ['UVVIS', 'Wavelength (nm)'], 9: ['MS', 'm/z'],
+    10: ['NMR', 'Chemical shift (ppm)'], 13: ['RAMAN', 'Raman shift (cm⁻¹)'], 18: ['XRD', '2θ (°)'],
+};
+const SPC_Y: Record<number, string> = { 2: 'Absorbance', 3: 'Kubelka-Munk', 4: 'Counts', 5: 'Volts', 10: 'log(1/R)', 11: 'Percent', 12: 'Intensity', 13: 'Relative intensity', 128: 'Transmittance (%)', 129: 'Reflectance', 131: 'Emission' };
 
-    let maxInt = -Infinity;
-    for (let i = 0; i < intensities.length; i++) if (intensities[i] > maxInt) maxInt = intensities[i];
-    return { type: 'NMR', nucleus, solvent, sf, sw_p, offset, rawPpms, intensities, pointsToRead: npoints, maxInt };
+export function parseSPC(buf: ArrayBuffer, fileName: string): Spectrum {
+    const dv = new DataView(buf);
+    const flags = dv.getUint8(0), ver = dv.getUint8(1);
+    if (ver !== 0x4b) throw new Error(ver === 0x4d ? 'Old-format (pre-1996) SPC files are not supported.' : 'Unsupported SPC variant (big-endian or unknown).');
+    const fexp = dv.getInt8(3);
+    const npts = dv.getInt32(4, true);
+    const first = dv.getFloat64(8, true), last = dv.getFloat64(16, true);
+    const nsub = dv.getInt32(24, true);
+    const xtype = dv.getUint8(28), ytype = dv.getUint8(29);
+    const txt = (o: number, l: number) => new TextDecoder('latin1').decode(new Uint8Array(buf, o, l)).replace(/\0.*$/s, '').trim();
+    const comment = txt(88, 130), source = txt(45, 9);
+    const TXVALS = 0x80, TXYXYS = 0x40, TSPREC = 0x01;
+    if (flags & TXYXYS) throw new Error('Multi-file XY SPC is not supported yet.');
+    let off = 512;
+    const x = new Float64Array(npts);
+    if (flags & TXVALS) { for (let i = 0; i < npts; i++) x[i] = dv.getFloat32(off + i * 4, true); off += npts * 4; }
+    else for (let i = 0; i < npts; i++) x[i] = first + (i / Math.max(1, npts - 1)) * (last - first);
+    // first subfile
+    const subexp = dv.getInt8(off + 1);
+    off += 32;
+    const y = new Float64Array(npts);
+    const e = subexp !== 0 || nsub > 1 ? subexp : fexp;
+    if (e === -128) for (let i = 0; i < npts; i++) y[i] = dv.getFloat32(off + i * 4, true);
+    else if (flags & TSPREC) for (let i = 0; i < npts; i++) y[i] = dv.getInt16(off + i * 2, true) * Math.pow(2, e - 16);
+    else for (let i = 0; i < npts; i++) {
+        // integer is stored with word order swapped in some writers; standard: plain int32 LE
+        y[i] = dv.getInt32(off + i * 4, true) * Math.pow(2, e - 32);
+    }
+    const [kind, xLabel] = SPC_X[xtype] || ['XY', 'x'];
+    const s = makeSpectrum(kind, x, y, { title: fileName, format: 'Galactic SPC', xLabel });
+    s.yLabel = SPC_Y[ytype] || s.yLabel;
+    if (kind === 'IR') s.peaksDown = ytype === 128;
+    if (kind === 'NMR') { s.sf = 400; s.nucleus = '1H'; s.solvent = 'Unknown'; if (x[0] < x[npts - 1]) { s.x = x.reverse(); s.y = y.reverse(); } }
+    s.meta = [['File', fileName], ['Format', 'Galactic SPC (new)'], ['Points', String(npts)], ['Subfiles', String(nsub)], ['Source', source || '—'], ['Comment', comment || '—']];
+    return s;
 }

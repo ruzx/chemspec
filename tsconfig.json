@@ -19,7 +19,7 @@
             "ES2018"
         ]
     },
-    "include": [
-        "**/*.ts"
+    "files": [
+        "src/main.ts"
     ]
 }

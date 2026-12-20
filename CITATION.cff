@@ -1,0 +1,18 @@
+cff-version: 1.2.0
+message: "If you use ChemSpec, please cite it as below."
+title: "ChemSpec: offline spectroscopy workspace for Obsidian"
+type: software
+authors:
+  - family-names: Sitdikov
+    given-names: Ruzal
+    orcid: "https://orcid.org/0000-0002-1362-3819"
+version: 1.4.0
+date-released: "2026-12-20"
+license: MIT
+repository-code: "https://github.com/ruzx/chemspec"
+keywords:
+  - chemistry
+  - spectroscopy
+  - NMR
+  - Obsidian
+  - electronic lab notebook

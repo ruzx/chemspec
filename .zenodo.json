@@ -1,0 +1,30 @@
+{
+  "title": "ChemSpec: offline spectroscopy workspace for Obsidian",
+  "upload_type": "software",
+  "description": "<p>ChemSpec is a plugin for the Obsidian note-taking app that opens, processes, analyses and reports NMR, IR, Raman, UV-Vis, MS, XRD and cyclic-voltammetry data inside an electronic lab notebook, offline, on desktop and mobile. It reads Bruker and Varian/Agilent NMR datasets (including raw FIDs with Fourier transform, phasing and baseline correction), JCAMP-DX, SPC and delimited text files, and provides peak picking, integration, multiplet analysis, solvent referencing, ACS-style reports, 1H and 13C shift prediction from a structure with automatic assignment, IR band labelling, HRMS and isotope-pattern checks, chromatogram integration and TLC blocks, with SVG and PNG export.</p>",
+  "creators": [
+    {
+      "name": "Sitdikov, Ruzal",
+      "orcid": "0000-0002-1362-3819"
+    }
+  ],
+  "license": "MIT",
+  "access_right": "open",
+  "keywords": [
+    "chemistry",
+    "spectroscopy",
+    "NMR",
+    "IR",
+    "JCAMP-DX",
+    "Obsidian",
+    "electronic lab notebook",
+    "ELN"
+  ],
+  "related_identifiers": [
+    {
+      "identifier": "https://github.com/ruzx/chemspec",
+      "relation": "isSupplementTo",
+      "scheme": "url"
+    }
+  ]
+}

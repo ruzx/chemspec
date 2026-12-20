@@ -1,7 +1,7 @@
 {
     "name": "chemspec",
-    "version": "1.0.9",
-    "description": "An interactive, offline viewer for NMR, FT-IR, and analytical chemistry spectra directly inside your electronic lab notebook.",
+    "version": "1.4.0",
+    "description": "Offline NMR, IR, MS, LC/GC, UV-Vis, XRD and CV processing with structure-based prediction and auto-assignment, inside your lab notebook.",
     "author": "Ruzal Sitdikov",
     "main": "main.js",
     "type": "module",
@@ -12,12 +12,12 @@
     "devDependencies": {
         "@types/node": "^22.0.0",
         "esbuild": "0.25.5",
-        "obsidian": "latest",
+        "obsidian": "^1.16.0",
         "typescript": "^5.0.0"
     },
-    "dependencies": {
-        "filelist-utils": "^1.11.3",
-        "nmr-parser": "^3.0.3",
-        "nmr-processing": "^22.23.5"
+    "license": "MIT",
+    "repository": {
+        "type": "git",
+        "url": "https://github.com/ruzx/chemspec.git"
     }
 }

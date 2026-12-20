@@ -1,409 +1,237 @@
-import { Plugin, normalizePath, Notice, ItemView, WorkspaceLeaf, FileView, TFile } from 'obsidian';
-import { ChemSpecSettings, SpecData, SavedState, NmrParsedData, SpectrumLoadResult } from './types';
+import { FileView, MarkdownPostProcessorContext, MarkdownRenderChild, Notice, Plugin, TFile, WorkspaceLeaf, normalizePath } from 'obsidian';
+import { hrmsBlock, predictIrBlock, predictMsBlock, predictNmrBlock, tlcBlock } from './blocks';
+import { ChemSpecSettings, SpecDoc } from './types';
 import { DEFAULT_SETTINGS, ChemSpecSettingTab } from './settings';
-import { parseBrukerFiles, parseSimpleJDX, parseCVFile, simulateSpectrumFromText } from './parsers';
-import { renderIR, renderCV, renderNMR } from './renderers';
+import { FileSource, VaultSource, joinPath } from './source';
+import { loadDocument, newId, serializeDoc, simulateFromText } from './docio';
+import { processDoc } from './processing';
+import { CardOptions, SpectrumCard } from './embed';
+import { VIEW_TYPE_WORKSPACE, WorkspaceView } from './workspace';
+import { OpenSpectrumModal, promptModal } from './modals';
+import { AutoWatcher } from './autowatch';
 
-const VIEW_TYPE_CHEMSPEC_APP = "chemspec-standalone-view";
-const VIEW_TYPE_CHEMSPEC_FILE = "chemspec-file-view";
+const VIEW_TYPE_FILE = 'chemspec-file-view';
+type Settings = ChemSpecSettings & { recentFiles: string[] };
 
 export default class ChemSpecPlugin extends Plugin {
-    settings!: ChemSpecSettings;
-    observer: MutationObserver | null = null;
+    settings!: Settings;
+    private observer: MutationObserver | null = null;
+    private vault!: VaultSource;
+    watcher!: AutoWatcher;
 
     async onload() {
         await this.loadSettings();
+        this.vault = new VaultSource(this.app.vault.adapter);
+        this.watcher = new AutoWatcher(this);
         this.addSettingTab(new ChemSpecSettingTab(this.app, this));
 
-        this.registerView(VIEW_TYPE_CHEMSPEC_APP, (leaf) => new ChemSpecStandaloneView(leaf, this));
-        this.addRibbonIcon('activity', 'Open ChemSpec Viewer', () => { this.activateAppView(); });
+        this.registerView(VIEW_TYPE_WORKSPACE, (leaf) => new WorkspaceView(leaf, this));
+        this.registerView(VIEW_TYPE_FILE, (leaf) => new ChemSpecFileView(leaf, this));
+        this.addRibbonIcon('activity', 'Open ChemSpec workspace', () => void this.openWorkspace());
 
-        this.registerView(VIEW_TYPE_CHEMSPEC_FILE, (leaf) => new ChemSpecFileEmbedView(leaf, this));
-        
-        const exts = this.settings.supportedExtensions.split(',').map(e => e.trim().toLowerCase()).filter(e => e.length > 0);
-        try {
-            this.registerExtensions(exts, VIEW_TYPE_CHEMSPEC_FILE);
-        } catch (err) {
-            console.error("ChemSpec: Could not register some file extensions. Another plugin may be using them.", err);
-        }
+        this.addCommand({ id: 'open-workspace', name: 'Open workspace', callback: () => void this.openWorkspace() });
+        this.addCommand({ id: 'open-spectrum', name: 'Open spectrum from vault…', callback: () => new OpenSpectrumModal(this.app, (p) => void this.openWorkspace().then((ws) => ws.openPath(p))).open() });
+        this.addCommand({ id: 'open-from-computer', name: 'Open spectrum file from computer…', callback: () => void this.openWorkspace().then((ws) => ws.openFromComputer(false)) });
 
+        this.addCommand({ id: 'process-new', name: 'Process new datasets in watched folders now', callback: () => void this.watcher.processAll(false) });
+        this.addCommand({ id: 'process-all', name: 'Process all datasets in watched folders (re-run)', callback: () => void this.watcher.processAll(true) });
+        this.addCommand({ id: 'toggle-auto', name: 'Toggle automatic processing of new datasets', callback: async () => { this.settings.autoProcess = !this.settings.autoProcess; if (this.settings.autoProcess && !this.settings.autoBaselineDone) await this.watcher.baseline(); await this.saveSettings(); new Notice(`ChemSpec auto-processing ${this.settings.autoProcess ? 'ON for ' + this.settings.autoWatchFolders : 'OFF'}`); } });
+        this.app.workspace.onLayoutReady(() => this.watcher.start());
+
+        const exts = this.extList(this.settings.supportedExtensions);
+        try { this.registerExtensions(exts, VIEW_TYPE_FILE); }
+        catch (err) { console.error('ChemSpec: could not register some file extensions (another plugin may use them).', err); }
+
+        this.registerEvent(this.app.workspace.on('file-menu', (menu, file) => {
+            const isData = file instanceof TFile ? this.extList(this.settings.embedExtensions + ',' + this.settings.supportedExtensions).includes(file.extension.toLowerCase()) : true;
+            if (!isData) return;
+            menu.addItem((i) => i.setTitle('Open in ChemSpec').setIcon('activity').onClick(() => void this.openWorkspace().then((ws) => ws.openPath(file.path))));
+            menu.addItem((i) => i.setTitle('ChemSpec: process & write report').setIcon('wand-2').onClick(async () => {
+                if (file instanceof TFile) { await this.watcher.processOne(file.path, true); return; }
+                const ds = await this.watcher.datasets(file.path);
+                if (!ds.length) { new Notice('No NMR dataset found in this folder.'); return; }
+                for (const d of ds) await this.watcher.processOne(d, true);
+            }));
+        }));
+
+        // ![[embeds]] – reading view and live preview
+        this.registerMarkdownPostProcessor((el) => { el.querySelectorAll('.internal-embed').forEach((e) => this.checkEmbed(e as HTMLElement)); });
         this.app.workspace.onLayoutReady(() => {
-            this.observer = new MutationObserver((mutations) => {
-                mutations.forEach(m => {
-                    m.addedNodes.forEach(node => {
-                        if (node.nodeType === Node.ELEMENT_NODE) {
-                            const el = node as HTMLElement;
-                            if (el.classList && el.classList.contains('internal-embed')) this.checkAndInjectEmbed(el);
-                            el.querySelectorAll?.('.internal-embed').forEach(e => this.checkAndInjectEmbed(e as HTMLElement));
-                        }
-                    });
+            this.observer = new MutationObserver((muts) => {
+                for (const m of muts) m.addedNodes.forEach((n) => {
+                    if (n.nodeType !== Node.ELEMENT_NODE) return;
+                    const el = n as HTMLElement;
+                    if (el.classList?.contains('internal-embed')) this.checkEmbed(el);
+                    el.querySelectorAll?.('.internal-embed').forEach((e) => this.checkEmbed(e as HTMLElement));
                 });
             });
             this.observer.observe(document.body, { childList: true, subtree: true });
-            document.querySelectorAll('.internal-embed').forEach(e => this.checkAndInjectEmbed(e as HTMLElement));
+            document.querySelectorAll('.internal-embed').forEach((e) => this.checkEmbed(e as HTMLElement));
         });
 
-        this.registerMarkdownCodeBlockProcessor("nmr", (source, el) => {
-            const lines = source.trim().split('\n').filter(l => l.trim().length > 0);
-            if (lines.length === 0) return;
-            for (const query of lines) {
-                const container = this.createEmptyCardContainer(el);
-                const status = container.createDiv({ text: `Loading "${query}"...`, cls: "color-text-muted" });
-                status.setCssStyles({ padding: "15px" });
-                
-                void (async () => {
-                    try {
-                        await this.resolveAndRenderSpectrum(query.trim(), container, status);
-                    } catch (err: unknown) {
-                        const msg = err instanceof Error ? err.message : String(err);
-                        status.setText(`Error: ${msg}`);
-                        status.setCssStyles({ color: "var(--text-error)" });
-                    }
-                })();
+        // ```nmr  one dataset per line; options: overlay|stack, range: a, b, height: px, labels: off
+        this.registerMarkdownCodeBlockProcessor('nmr', (source, el, ctx) => {
+            const opts: CardOptions = {}; const paths: string[] = []; let combine = false;
+            let structure = '', predict = false, assign = false;
+            for (const raw of source.split('\n')) {
+                const l = raw.trim(); if (!l || l.startsWith('#') || l.startsWith('//')) continue;
+                const sk = l.match(/^(smiles|structure|mol|predict|assign)\s*:\s*(.+)$/i);
+                if (sk) { const k = sk[1].toLowerCase(); if (k === 'predict') predict = !/no|off|false/i.test(sk[2]); else if (k === 'assign') assign = !/no|off|false/i.test(sk[2]); else structure = sk[2].trim(); continue; }
+                const kv = l.match(/^(range|height|mode|labels)\s*:\s*(.+)$/i);
+                if (kv) {
+                    const k = kv[1].toLowerCase(), val = kv[2].trim();
+                    if (k === 'range') { const r = val.split(/[,\s]+/).map(parseFloat); if (r.length >= 2 && !r.some(isNaN)) opts.range = [r[0], r[1]]; }
+                    else if (k === 'height') opts.height = parseInt(val) || undefined;
+                    else if (k === 'mode') { combine = true; opts.stack = /overlay|super/i.test(val) ? 'overlay' : 'stack'; }
+                    else if (k === 'labels') opts.labels = !/off|false|no/i.test(val);
+                    continue;
+                }
+                if (/^(overlay|stack)$/i.test(l)) { combine = true; opts.stack = /overlay/i.test(l) ? 'overlay' : 'stack'; continue; }
+                paths.push(l.replace(/^!?\[\[|\]\]$/g, ''));
+            }
+            if (!paths.length) return;
+            const groups = combine ? [paths] : paths.map((p) => [p]);
+            for (const g of groups) {
+                const card = new SpectrumCard(el, this, opts);
+                ctx.addChild(new CardChild(card));
+                void card.load(() => Promise.all(g.map((p) => this.loadDoc(this.resolve(p, ctx.sourcePath))))).then(async () => {
+                    if (!structure || !card.viewer) return;
+                    let t = structure;
+                    if (/\.(mol|sdf|smi|smiles|chemedit|ket)$/i.test(t)) { const f = this.app.metadataCache.getFirstLinkpathDest(t.replace(/^\[\[|\]\]$/g, ''), ctx.sourcePath); if (f) { t = await this.app.vault.read(f); if (f.extension === 'sdf') t = t.split('$$$$')[0]; if (/smi/.test(f.extension)) t = t.trim().split(/\s+/)[0]; } }
+                    await card.attachStructure(t, undefined, { predict, assign });
+                });
             }
         });
 
-        this.registerMarkdownCodeBlockProcessor("pubnmr", (source, el) => {
-            const container = this.createEmptyCardContainer(el);
-            try {
-                const specData = simulateSpectrumFromText(source);
-                renderNMR(container, specData, null, "", "Simulated PubNMR", this.settings, this.app, this.loadSpectrumData.bind(this));
-            } catch (err: unknown) {
-                container.empty();
-                const msg = err instanceof Error ? err.message : String(err);
-                const errorDiv = container.createDiv({ text: `Failed to simulate spectrum: ${msg}`, cls: "chemspec-error-message" });
-                errorDiv.setCssStyles({ padding: "15px", color: "var(--text-error)" });
-            }
-        });
-    }
-
-    onunload() {
-        this.observer?.disconnect();
-    }
-
-    createEmptyCardContainer(parent: HTMLElement, fullHeight: boolean = false): HTMLElement {
-        const wrapper = parent.createDiv();
-        wrapper.addClass("nmr-viewer-card");
-        
-        const styles: Record<string, string> = {
-            display: "flex", flexDirection: "column",
-            width: "100%", border: "1px solid var(--background-modifier-border)",
-            borderRadius: "10px", background: "var(--background-primary)",
-            overflow: "hidden", margin: fullHeight ? "0" : "10px 0"
+        // prediction, HRMS and TLC blocks
+        const reg = (lang: string, fn: (src: string, el: HTMLElement, ctx: MarkdownPostProcessorContext) => void) => {
+            try { this.registerMarkdownCodeBlockProcessor(lang, fn); } catch { console.warn(`ChemSpec: \`\`\`${lang} is already handled by another plugin.`); }
         };
-        
-        if (fullHeight) {
-            styles.flexGrow = "1";
-            styles.height = "100%";
-        } else {
-            styles.height = `${this.settings.canvasHeight}px`;
-            styles.minHeight = `${this.settings.canvasHeight}px`;
-        }
-        
-        wrapper.setCssStyles(styles);
-        return wrapper;
+        const child = (ctx: MarkdownPostProcessorContext) => (c: SpectrumCard) => ctx.addChild(new CardChild(c));
+        reg('predict-nmr', (src, el, ctx) => predictNmrBlock(this, src, el, ctx, child(ctx)));
+        reg('predict-ir', (src, el, ctx) => predictIrBlock(this, src, el, ctx, child(ctx)));
+        reg('predict-ms', (src, el, ctx) => predictMsBlock(this, src, el, ctx, child(ctx)));
+        reg('hrms', (src, el, ctx) => hrmsBlock(this, src, el, ctx));
+        reg('tlc', (src, el) => tlcBlock(src, el));
+
+        // ```pubnmr  ACS-style text → simulated spectrum with multiplets
+        this.registerMarkdownCodeBlockProcessor('pubnmr', (source, el, ctx) => {
+            const card = new SpectrumCard(el, this);
+            ctx.addChild(new CardChild(card));
+            void card.load(async () => { const d = simulateFromText(source.trim(), this.settings); d.spec.source = 'pubnmr'; return [d]; });
+        });
     }
 
-    checkAndInjectEmbed(embed: HTMLElement) {
+    onunload() { this.observer?.disconnect(); }
+
+    extList(s: string) { return s.split(',').map((e) => e.trim().toLowerCase().replace(/^\./, '')).filter((e) => e); }
+
+    resolvePath(p: string, from: string) { return this.resolve(p, from); }
+
+    private resolve(p: string, from: string) {
+        const n = normalizePath(p);
+        if (this.app.vault.getAbstractFileByPath(n)) return n;
+        const f = this.app.metadataCache.getFirstLinkpathDest(p, from);
+        return f ? f.path : n;
+    }
+
+    private checkEmbed(embed: HTMLElement) {
         const src = embed.getAttribute('src');
-        if (!src || embed.hasAttribute('data-nmr-injected')) return;
-
-        const file = this.app.metadataCache.getFirstLinkpathDest(src, "");
-        if (!file) return;
-
-        const ext = file.extension.toLowerCase();
-        const supportedExts = this.settings.supportedExtensions.split(',').map(e => e.trim().toLowerCase());
-        
-        if (supportedExts.includes(ext)) {
-            embed.setAttribute('data-nmr-injected', 'true');
-            this.injectNativeEmbed(embed, file);
-        }
+        if (!src || embed.hasAttribute('data-chemspec')) return;
+        const file = this.app.metadataCache.getFirstLinkpathDest(src.split('#')[0], '');
+        if (!file || !this.extList(this.settings.embedExtensions).includes(file.extension.toLowerCase())) return;
+        embed.setAttribute('data-chemspec', '1');
+        embed.empty(); embed.addClass('cs-embed');
+        const card = new SpectrumCard(embed, this);
+        window.requestAnimationFrame(() => void card.load(async () => [await this.loadDoc(file.path)]));
     }
 
-    injectNativeEmbed(embed: HTMLElement, file: TFile) {
-        embed.empty(); 
-        const wrapper = this.createEmptyCardContainer(embed);
-        const loadingDiv = wrapper.createDiv();
-        loadingDiv.addClass("color-text-muted"); 
-        loadingDiv.setCssStyles({ padding: "15px" });
-        loadingDiv.setText(`⏳ Loading ${file.name}...`);
-        
-        const stopProp = (e: Event) => { e.stopPropagation(); };
-        wrapper.addEventListener("click", (e) => { e.stopPropagation(); e.preventDefault(); });
-        wrapper.addEventListener("dblclick", stopProp);
-
-        window.requestAnimationFrame(() => {
-            void (async () => {
-                try {
-                    await this.resolveAndRenderSpectrum(file.path, wrapper, loadingDiv);
-                } catch (err: unknown) {
-                    const msg = err instanceof Error ? err.message : String(err);
-                    loadingDiv.setText(`Error: ${msg}`);
-                    loadingDiv.setCssStyles({ color: "var(--text-error)" });
-                }
-            })();
+    // ── documents ──────────────────────────────────────
+    async loadDoc(path: string, src?: FileSource): Promise<SpecDoc> {
+        return loadDocument(src || this.vault, path, {
+            settings: this.settings,
+            saveDir: async (base, sourceDir) => joinPath(this.settings.saveFolder ? normalizePath(this.settings.saveFolder) : sourceDir, `${base}_processed.nmr`),
         });
     }
 
-    activateAppView() {
+    async saveDoc(doc: SpecDoc) {
+        const target = normalizePath(doc.saveTarget);
+        const dir = target.includes('/') ? target.substring(0, target.lastIndexOf('/')) : '';
+        if (dir && !(await this.app.vault.adapter.exists(dir))) await this.app.vault.adapter.mkdir(dir);
+        await this.app.vault.adapter.write(target, serializeDoc(doc));
+        doc.dirty = false;
+        if (!doc.spec.source || doc.spec.source === 'pubnmr') doc.spec.source = target;
+        this.addRecent(target);
+        new Notice(`Saved ${target}`);
+    }
+
+    prompt(title: string, value: string) { return promptModal(this.app, title, value); }
+
+    addRecent(p: string) {
+        const r = this.settings.recentFiles.filter((x) => x !== p); r.unshift(p);
+        this.settings.recentFiles = r.slice(0, 12); void this.saveSettings();
+    }
+
+    openSettings() {
+        const s = (this.app as unknown as { setting?: { open(): void; openTabById(id: string): void } }).setting;
+        s?.open(); s?.openTabById(this.manifest.id);
+    }
+
+    async openWorkspace(): Promise<WorkspaceView> {
         const { workspace } = this.app;
-        const leaves = workspace.getLeavesOfType(VIEW_TYPE_CHEMSPEC_APP);
-        
-        if (leaves.length === 0) {
-            const leaf = workspace.getLeaf(true);
-            void leaf.setViewState({ type: VIEW_TYPE_CHEMSPEC_APP }).then(() => {
-                workspace.setActiveLeaf(leaf, { focus: true });
-            });
-        } else {
-            workspace.setActiveLeaf(leaves[0], { focus: true });
+        let leaf: WorkspaceLeaf | null = workspace.getLeavesOfType(VIEW_TYPE_WORKSPACE)[0] || null;
+        if (!leaf) { leaf = workspace.getLeaf('tab'); await leaf.setViewState({ type: VIEW_TYPE_WORKSPACE, active: true }); }
+        await workspace.revealLeaf(leaf);
+        workspace.setActiveLeaf(leaf, { focus: true });
+        return leaf.view as WorkspaceView;
+    }
+
+    async openInWorkspace(docs: SpecDoc[]) {
+        const ws = await this.openWorkspace();
+        let first: SpecDoc | null = null;
+        for (const [k, d] of docs.entries()) {
+            const vaultPath = d.spec.source && d.spec.source !== 'pubnmr' && !d.spec.source.startsWith('local:') ? (d.saveTarget && !d.dirty && d.saveTarget.endsWith('.nmr') && (await this.app.vault.adapter.exists(d.saveTarget)) ? d.saveTarget : d.spec.source) : '';
+            if (vaultPath && !d.dirty) { const o = await ws.openPath(vaultPath, k > 0); if (!first) first = o; continue; }
+            const c: SpecDoc = { ...d, id: newId(), proc: { ...d.proc }, ann: JSON.parse(JSON.stringify(d.ann)), cache: {}, view: d.view ? { ...d.view } : undefined };
+            processDoc(c); ws.addDoc(c, k > 0); if (!first) first = c;
         }
     }
 
-    async loadSpectrumData(query: string): Promise<SpectrumLoadResult> {
-        const adapter = this.app.vault.adapter;
-        let resolvedPath = normalizePath(query);
-        let specData: SpecData | null = null, savedState: SavedState | null = null, saveTarget = "";
-
-        // First attempt to find directly
-        let fileObj = this.app.vault.getAbstractFileByPath(resolvedPath);
-        if (!fileObj) {
-            fileObj = this.app.metadataCache.getFirstLinkpathDest(query, "");
-            if (fileObj) resolvedPath = fileObj.path;
-        }
-
-        const determineSaveTarget = async (baseName: string, defaultDir: string) => {
-            const saveDir = this.settings.saveFolder ? normalizePath(this.settings.saveFolder) : defaultDir;
-            const dirExists = await adapter.exists(saveDir);
-            if (this.settings.saveFolder && !dirExists) {
-                await adapter.mkdir(saveDir);
-            }
-            return normalizePath(`${saveDir}/${baseName}_processed.nmr`);
-        };
-        
-        if (query.toLowerCase().endsWith('.nmr') && fileObj instanceof TFile) {
-            const dataContent = await this.app.vault.read(fileObj);
-            const data = JSON.parse(dataContent) as NmrParsedData;
-            const pToRead = data.rawPpms ? data.rawPpms.length : 0;
-            
-            specData = {
-                type: 'NMR', title: fileObj.name, nucleus: data.nucleus || "1H", solvent: data.solvent || "Unknown", 
-                sf: data.sf || 400, sw_p: data.sw_p || 10, offset: data.offset || 10,
-                rawPpms: new Float64Array(data.rawPpms || []), intensities: new Float64Array(data.intensities || []),
-                pointsToRead: pToRead, maxInt: data.maxInt || 1
-            };
-            
-            savedState = { 
-                ppmShift: data.ppmShift, multiplets: data.multiplets, integrals: data.integrals, peaks: data.peaks,
-                viewOffsetPpm: data.viewOffsetPpm, viewWidthPpm: data.viewWidthPpm, yScale: data.yScale, 
-                baselineOffset: data.baselineOffset, phase0: data.phase0, phase1: data.phase1, baselineFlattened: data.baselineFlattened
-            };
-            saveTarget = fileObj.path; 
-        } 
-        else if ((query.toLowerCase().endsWith('.jdx') || query.toLowerCase().endsWith('.jcamp')) && fileObj instanceof TFile) {
-            const content = await this.app.vault.read(fileObj);
-            specData = parseSimpleJDX(content);
-            specData.title = fileObj.name;
-            saveTarget = await determineSaveTarget(fileObj.name.replace(/\.(jdx|jcamp)$/i, ''), fileObj.parent?.path || "");
-        } 
-        else if ((query.toLowerCase().endsWith('.csv') || query.toLowerCase().endsWith('.txt')) && fileObj instanceof TFile) {
-            const content = await this.app.vault.read(fileObj);
-            specData = parseCVFile(content);
-            specData.title = fileObj.name;
-            saveTarget = await determineSaveTarget(fileObj.name.replace(/\.(csv|txt)$/i, ''), fileObj.parent?.path || "");
-        }
-        else {
-            let folderPath = resolvedPath;
-            let abstractFile = this.app.vault.getAbstractFileByPath(folderPath);
-
-            // SAFE VAULT SEARCH: This recursive search finds folders/files by name
-            // but completely avoids the `vault.getFiles()` linter security warning!
-            if (!abstractFile) {
-                const targetName = query.replace(/^\/+|\/+$/g, ''); // Strip leading/trailing slashes
-                const searchVault = (folder: any, target: string): any => {
-                    if (folder.name === target || folder.path === target) return folder;
-                    if (folder.children) {
-                        for (const child of folder.children) {
-                            const found = searchVault(child, target);
-                            if (found) return found;
-                        }
-                    }
-                    return null;
-                };
-                abstractFile = searchVault(this.app.vault.getRoot(), targetName);
-                if (abstractFile) {
-                    folderPath = abstractFile.path;
-                }
-            }
-
-            let foundBrukerBase = false;
-
-            // 1. Search DOWN: If user dragged a parent folder (e.g. "RS-235-TMSN3"), look inside its subfolders for 'acqus'
-            if (abstractFile && 'children' in abstractFile) {
-                const searchFolderDown = (folder: any): string | null => {
-                    if (!folder || !folder.children) return null;
-                    // Check direct children first
-                    for (const child of folder.children) {
-                        if (child.name === 'acqus') return folder.path;
-                    }
-                    // Then recursively check subdirectories
-                    for (const child of folder.children) {
-                        if ('children' in child) {
-                            const res = searchFolderDown(child);
-                            if (res) return res;
-                        }
-                    }
-                    return null;
-                };
-                
-                const foundDown = searchFolderDown(abstractFile);
-                if (foundDown) {
-                    folderPath = foundDown;
-                    foundBrukerBase = true;
-                }
-            }
-
-            // 2. Search UP: If it's a file (e.g. "fid"), walk up the tree to find its parent containing 'acqus'
-            if (!foundBrukerBase) {
-                let currentPath = folderPath;
-                for (let i = 0; i < 5; i++) {
-                    if (currentPath && await adapter.exists(normalizePath(`${currentPath}/acqus`))) {
-                        folderPath = currentPath;
-                        foundBrukerBase = true;
-                        break;
-                    }
-                    const lastSlash = currentPath.lastIndexOf('/');
-                    if (lastSlash === -1 || lastSlash === 0) break;
-                    currentPath = currentPath.substring(0, lastSlash);
-                }
-            }
-            
-            if (!foundBrukerBase) {
-                throw new Error(`Could not find dataset matching "${query}". Ensure you are passing the exact folder path.`);
-            }
-
-            const subpath = this.settings.pdataSubpath.replace(/^\/+|\/+$/g, '');
-            const acqusPath = normalizePath(`${folderPath}/acqus`);
-            const procsPath = normalizePath(`${folderPath}/${subpath}/procs`);
-            const r1Path = normalizePath(`${folderPath}/${subpath}/1r`);
-
-            const acqusExists = await adapter.exists(acqusPath);
-            const r1Exists = await adapter.exists(r1Path);
-
-            if (!acqusExists || !r1Exists) throw new Error(`Missing Bruker files.`);
-
-            specData = await parseBrukerFiles(acqusPath, procsPath, r1Path, adapter);
-            specData.title = folderPath.split('/').filter(p=>p).pop() || 'dataset';
-            saveTarget = await determineSaveTarget(specData.title, folderPath);
-        }
-
-        if (!specData) throw new Error(`Could not construct spec data for "${query}".`);
-        return { specData, savedState, saveTarget, resolvedPath };
-    }
-
-    async resolveAndRenderSpectrum(query: string, container: HTMLElement, statusEl: HTMLElement | null = null) {
-        const { specData, savedState, saveTarget, resolvedPath } = await this.loadSpectrumData(query);
-        if (statusEl) statusEl.remove();
-
-        if (specData.type === 'IR') {
-            renderIR(container, specData, this.settings);
-        } else if (specData.type === 'CV') {
-            renderCV(container, specData, this.settings);
-        } else {
-            renderNMR(container, specData, savedState, saveTarget, resolvedPath, this.settings, this.app, this.loadSpectrumData.bind(this));
-        }
-    }
-
-    async loadSettings() { 
-        const savedData: unknown = await this.loadData();
-        const parsed = (typeof savedData === "object" && savedData !== null) ? savedData as Partial<ChemSpecSettings> : {};
+    async loadSettings() {
+        const saved: unknown = await this.loadData();
+        const parsed = typeof saved === 'object' && saved !== null ? (saved as Partial<Settings>) : {};
         this.settings = Object.assign({}, DEFAULT_SETTINGS, parsed);
+        if (!Array.isArray(this.settings.recentFiles)) this.settings.recentFiles = [];
+        if (!Array.isArray(this.settings.autoSeen)) this.settings.autoSeen = [];
+        // migrate saved extension lists (added .mnova / .nmredata in 1.4)
+        if ((this.settings.settingsVersion || 0) < 3) {
+            for (const k of ['supportedExtensions', 'embedExtensions'] as const) {
+                const l = this.extList(this.settings[k]);
+                for (const e of ['mnova', 'nmredata']) if (!l.includes(e)) l.push(e);
+                this.settings[k] = l.join(', ');
+            }
+            this.settings.settingsVersion = 3; await this.saveSettings();
+        }
     }
     async saveSettings() { await this.saveData(this.settings); }
 }
 
-class ChemSpecFileEmbedView extends FileView {
-    plugin: ChemSpecPlugin;
-    constructor(leaf: WorkspaceLeaf, plugin: ChemSpecPlugin) { super(leaf); this.plugin = plugin; }
-    getViewType() { return VIEW_TYPE_CHEMSPEC_FILE; }
-    getDisplayText() { return this.file ? this.file.name : "ChemSpec File"; }
-    getIcon() { return "activity"; }
-
-    async onLoadFile(file: TFile) {
-        this.contentEl.empty();
-        this.contentEl.setCssStyles({ overflow: "hidden", padding: "0" });
-        const container = this.contentEl.createDiv();
-        container.setCssStyles({ width: "100%", height: "100%", display: "flex", flexDirection: "column" });
-
-        try {
-            await this.plugin.resolveAndRenderSpectrum(file.path, container);
-        } catch (err: unknown) {
-            container.empty();
-            const msg = err instanceof Error ? err.message : String(err);
-            container.createDiv({ text: `Failed to load view: ${msg}` }).setCssStyles({ color: "var(--text-error)", padding: "20px" });
-        }
-    }
+class CardChild extends MarkdownRenderChild {
+    constructor(private card: SpectrumCard) { super(card.el); }
+    onunload() { this.card.destroy(); }
 }
 
-class ChemSpecStandaloneView extends ItemView {
-    plugin: ChemSpecPlugin;
-    constructor(leaf: WorkspaceLeaf, plugin: ChemSpecPlugin) { super(leaf); this.plugin = plugin; }
-    getViewType() { return VIEW_TYPE_CHEMSPEC_APP; }
-    getDisplayText() { return "ChemSpec Viewer"; }
-    getIcon() { return "activity"; }
-
-    async onOpen() {
-        const container = this.containerEl.children[1] as HTMLElement;
-        container.empty();
-
-        const searchContainer = container.createDiv();
-        searchContainer.setCssStyles({ padding: "15px 20px", display: "flex", gap: "10px", alignItems: "center" });
-
-        const input = searchContainer.createEl("input", { type: "text", placeholder: "Enter path or drag folder/file here" });
-        input.setCssStyles({ flexGrow: "1" });
-
-        const btn = searchContainer.createEl("button", { text: "Load Spectrum" });
-        const spectrumContainer = container.createDiv();
-        spectrumContainer.setCssStyles({ flexGrow: "1", display: "flex", flexDirection: "column", height: "calc(100% - 65px)", padding: "0 20px 20px 20px" });
-
-        const loadSpectrum = (path: string) => {
-            if (!path) return;
-            spectrumContainer.empty();
-            const viewerCard = this.plugin.createEmptyCardContainer(spectrumContainer, true);
-            const status = viewerCard.createDiv({ cls: "color-text-muted", text: "Loading..." });
-            status.setCssStyles({ padding: "20px" });
-            
-            void (async () => {
-                try {
-                    await this.plugin.resolveAndRenderSpectrum(path.trim(), viewerCard, status);
-                } catch (err: unknown) {
-                    const msg = err instanceof Error ? err.message : String(err);
-                    status.setText(msg); status.setCssStyles({ color: "var(--text-error)" });
-                }
-            })();
-        };
-
-        btn.onclick = () => loadSpectrum(input.value);
-        input.addEventListener("keydown", (e) => { if (e.key === "Enter") loadSpectrum(input.value); });
-
-        spectrumContainer.addEventListener("dragover", (e) => { e.preventDefault(); });
-        spectrumContainer.addEventListener("drop", (e) => {
-            e.preventDefault();
-            
-            const fileRef = e.dataTransfer?.getData("application/vnd.obsidian.file-path") || e.dataTransfer?.getData("text/plain");
-            
-            if (fileRef) {
-                let cleanPath = fileRef;
-                if (cleanPath.includes('obsidian://')) { 
-                    try { 
-                        const url = new URL(cleanPath); 
-                        const f = url.searchParams.get('file'); 
-                        if (f) cleanPath = decodeURIComponent(f); 
-                    } catch (err) { 
-                        console.debug("Invalid obsidian URI", err); 
-                    } 
-                }
-                input.value = cleanPath; loadSpectrum(cleanPath);
-            } else { new Notice("Drag a folder or file directly from the Obsidian file explorer tree."); }
-        });
+class ChemSpecFileView extends FileView {
+    private card: SpectrumCard | null = null;
+    constructor(leaf: WorkspaceLeaf, private plugin: ChemSpecPlugin) { super(leaf); }
+    getViewType() { return VIEW_TYPE_FILE; }
+    getDisplayText() { return this.file ? this.file.name : 'ChemSpec'; }
+    getIcon() { return 'activity'; }
+    async onLoadFile(file: TFile) {
+        this.card?.destroy();
+        this.contentEl.empty(); this.contentEl.addClass('cs-fileview');
+        this.card = new SpectrumCard(this.contentEl, this.plugin, { height: 'fill' });
+        await this.card.load(async () => [await this.plugin.loadDoc(file.path)]);
     }
+    async onUnloadFile() { this.card?.destroy(); this.card = null; }
 }

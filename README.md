@@ -1,122 +1,80 @@
 # ChemSpec
-An interactive, offline viewer for NMR, FT-IR, and analytical chemistry spectra directly inside your electronic lab notebook. **Fully supported on both Desktop and Mobile.**
 
-## Quick demo:
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.PENDING.svg)](https://doi.org/10.5281/zenodo.PENDING)
 
-<img width="800" height="759" alt="ChemSpeck qdemo" src="https://github.com/user-attachments/assets/63ef2ed3-6bb9-4804-acd6-c313f3450138" />
+An offline spectroscopy **workspace** for Obsidian: open, process, analyse and report NMR, IR, Raman, UV-Vis, MS, XRD and cyclic-voltammetry data inside your electronic lab notebook. Works on desktop and mobile. Built to be used alongside [ChemEdit](https://github.com/ruzx/obsidian-chemedit).
 
-**Bring analytical chemistry to Obsidian.**
-
-ChemSpec is an offline, interactive viewer for NMR, FT-IR, and analytical chemistry spectra inside your electronic lab notebook.
-
-Created to use it alongside **ChemEdit** ELN to process raw analytical data, integrate peaks, and simulate spectra natively in your vault.
-
-### What's New (v1.1.0)
-*   **NMR Stacking:** Drag & drop multiple spectra onto the standalone viewer to stack/overlay them.
-*NMR stacking screenshot:*
-<img width="1003" height="567" alt="image" src="https://github.com/user-attachments/assets/bdf3a027-16aa-446f-b208-23f55cf38626" />
-
-*NMR Overlay:*
-<img width="1486" height="276" alt="image" src="https://github.com/user-attachments/assets/c2480476-ba68-491f-9161-57fc6987b622" />
-
-*   **Fixed CV Plotting:** CV rendering with a full bounding box, inward-facing ticks, bold serif fonts, and high-res trace rendering.
-
-<img width="1566" height="848" alt="image" src="https://github.com/user-attachments/assets/f50ef34e-a771-42b3-9f28-3efe96608cf0" />
-
-*   **Electrochemistry Tools:** Added one-click **"Auto Fc Calc"** (E<sub>1/2</sub> and &Delta;E shifting) and **"Find Peaks"** (E<sub>pa</sub>, E<sub>pc</sub> detection and labeling) directly on the CV canvas.
-*   **Smart NMR Labels:** Peak labels now dynamically hide when overlapping to prevent unreadable "walls of text" on zoom-out.
-*   **SVG Export Fixes:** Publication SVG exports now mirror the canvas, including collision-aware peaks, multiplets, and integrals.
-
-*Settings preview:*
-
-<img width="804" height="658" alt="image" src="https://github.com/user-attachments/assets/315f6672-568b-4a73-a717-01850c585eb2" />
-
+![Workspace](docs/workspace-nmr.png)
 
 ## Features
 
-* **Native Embeds:** Render `.nmr`, `.jdx`, `.jcamp`, `.csv`, and `.txt` files directly via standard Obsidian embeds (`![[spectrum.jdx]]`).
-* **NMR Processing:** Load raw Bruker `acqus`/`1r` datasets. Features include integration, multiplet brackets, J-coupling calculations, and peak picking.
-* **FT-IR & Cyclic Voltammetry (CV):** Plot standard spectroscopy and electrochemistry trace files directly in your notes.
-* **PubNMR Simulation:** Paste ACS NMR strings into a `pubnmr` code block to render a simulated, interactive spectrum.
-* **Export & Draft:** Copy ACS multi-proton strings to your clipboard, or export `.svg` publication figures and `.jdx` files from the canvas.
-* **Themes:** Spectra automatically adapt to Obsidian's Light/Dark mode.
+**Workspace.** Menu bar, toolbar, document browser and tabbed analysis panels (Processing, Peaks, Integrals, Multiplets, Parameters). Open several spectra, stack or superimpose them, undo/redo every edit.
 
----
+**NMR processing.** Bruker raw FID (Fourier transform, apodisation, zero filling, digital-filter correction) or processed 1r/1i; phase correction (PH0/PH1, automatic ACME, mouse phasing); polynomial baseline; solvent referencing for 12 common solvents.
+
+**Analysis.** Automatic peak picking, integration and multiplet analysis (s, d, t, q, p, hept, dd, dt, td, ddd) with *J* values, editable tables and a one-click ACS-style report line. CV: E<sub>pa</sub>/E<sub>pc</sub>, E<sub>½</sub>, ΔE<sub>p</sub>, Fc⁺/Fc referencing.
+
+**Structures, prediction and assignment.** Attach a structure (paste SMILES or molfile, load a file, or draw it in ChemEdit); it is drawn in the plot with atom numbers and linked highlighting. Built-in ¹H and ¹³C shift prediction from published increment rules, predicted overlays, and automatic assignment of signals to atoms as a quick structure check. IR bands are labelled from functional groups.
+
+![Structure-based assignment](docs/structure-1h.png)
+
+**Automatic processing.** Watch vault folders: when a new Bruker or Varian experiment folder arrives, ChemSpec processes it (phase, baseline, referencing, peaks, multiplets, integrals), checks it against the structure in the matching experiment note, and saves the `.nmr` file, a figure, a report note and a line in an NMR log.
+
+**Other tools.** Chromatograms (HPLC, GC, LC-MS CSV) with peak integration and area % table; HRMS check with isotope pattern and a copy-ready "calcd / found" line; TLC plates.
+
+**Export.** SVG, PNG (300 dpi), CSV, JCAMP-DX, peak-list CSV, or save the figure into the vault.
+
+| Technique | Formats |
+| --- | --- |
+| NMR | Bruker folders, Varian/Agilent VnmrJ (beta), JCAMP-DX (incl. compressed and NTUPLES), NMReDATA, `.mnova` (via a JCAMP-DX/NMReDATA export or raw data inside), ChemSpec `.nmr` |
+| IR / Raman / UV-Vis / XRD | JCAMP-DX, Thermo Galactic `.spc`, CSV/TSV/TXT/XY |
+| MS | JCAMP peak table, CSV |
+| CV | CH Instruments, Metrohm Nova, generic delimited exports |
 
 ## Usage
 
-### 1. File Embeds
+Click the ribbon icon or run **ChemSpec: Open workspace**, then **File ▸ Open from vault** (`Ctrl/Cmd+O`), drag files in, or right-click a file or folder → **Open in ChemSpec**.
 
-Drop a spectrum file into your vault and embed it using Obsidian's standard syntax:
+Embed a spectrum as an interactive card: `![[compound_1.nmr]]`, `![[ir.jdx]]`, `![[cv.csv]]`.
 
-```markdown
-![[compound_1.nmr]]
-![[ir_spectrum.jcamp]]
-![[cv_trace.csv]]
-```
-
-### 2. Standalone Workspace
-
-Click the **Activity Icon** in the left ribbon to open the ChemSpec application. Drag and drop raw Bruker folders or files directly into the workspace to process them.
-
-### 3. Spectra Grids
-
-Compare multiple spectra using a code block:
+Code blocks:
 
 ````markdown
 ```nmr
-pdata/1/processed.nmr
-reference_spectrum.jdx
+Lab/NMR/RS-235/10
+smiles: CCOC(=O)c1ccc(C)cc1
+assign: yes
+predict: yes
 ```
-````
 
-### 4. Text-to-Spectrum (PubNMR)
+```predict-nmr
+CCOC(=O)c1ccc(C)cc1
+nucleus: 13C
+```
 
-Simulate a spectrum from experimental text:
-
-````markdown
 ```pubnmr
-1H NMR (400 MHz, CDCl3) δ 7.95 (d, J = 8.1 Hz, 2H), 7.42 (d, J = 8.1 Hz, 2H), 2.45 (s, 3H)
+1H NMR (400 MHz, CDCl3) δ 7.95 (d, J = 8.1 Hz, 2H), 4.36 (q, J = 7.1 Hz, 2H), 1.38 (t, J = 7.1 Hz, 3H)
 ```
 ````
 
----
+Also available: `predict-ir`, `predict-ms`, `hrms` and `tlc` blocks.
 
-## Installation
+Keys: `Z` `P` `C` zoom · pan · cursor; `K` `I` `M` peaks · integrals · multiplets; `F` full spectrum; `Ctrl+Z` `Ctrl+Y` `Ctrl+S` undo · redo · save. Phase tool: drag = PH0, Shift-drag = PH1.
 
-**From Obsidian Community Plugins**
+## Install
 
-1. Open **Settings → Community plugins**.
-2. Click **Browse** and search for **ChemSpec**.
-3. Click **Install** and then **Enable**.
+**Community plugins:** Settings → Community plugins → Browse → *ChemSpec*.
 
-**Manual Installation**
+**Manual:** download `main.js`, `manifest.json` and `styles.css` from [Releases](https://github.com/ruzx/chemspec/releases) into `<vault>/.obsidian/plugins/chemspec/`.
 
-1. Download `main.js` and `manifest.json` from the [Releases page](https://github.com/ruzx/chemspec/releases).
-2. Place them in your vault at `.obsidian/plugins/chemspec/`.
-3. Reload plugins and enable ChemSpec.
+**Build:** `npm ci && npm run build`
 
----
+## Citing
 
-## Feedback & Bugs
+If ChemSpec helps your work, please cite it using the DOI above or the [CITATION.cff](CITATION.cff) file.
 
-Found a bug or have a feature request? Please [open an issue on GitHub](https://github.com/ruzx/chemspec/issues).
+## Feedback
 
----
+[Open an issue on GitHub](https://github.com/ruzx/chemspec/issues). Thanks to [Cheminfo](https://github.com/cheminfo) and [nmrglue](https://github.com/jjhelmus/nmrglue) for documenting vendor formats.
 
-## Acknowledgements
-
-ChemSpec was built to complement **ChemEdit**, providing a dedicated Electronic Lab Notebook (ELN) experience in Obsidian.
-
-Thanks to the open-source cheminformatics community:
-
-* [nmr-parser](https://github.com/cheminfo/nmr-parser) & [nmr-processing](https://github.com/cheminfo/nmr-processing) by Cheminfo / Zakodium.
-* [jcampconverter](https://github.com/cheminfo/jcampconverter) for spectroscopy parsing.
-
-## Related Plugins
-
-| Plugin | Description |
-| --- | --- |
-| **[ChemEdit](https://github.com/ruzx/obsidian-chemedit)** | Natively draw reactions, calculate stoichiometry, and manage ELN entries. |
-| [Chem](https://github.com/Acylation/obsidian-chem) | Render **SMILES** structures locally using SmilesDrawer and RDKit.js |
-| [LaTeX Suite](https://github.com/artisticat1/obsidian-latex-suite) | Write chemistry equations easily with LaTeX packages such as `mhchem` and `chemfig`. |
+MIT licence.
