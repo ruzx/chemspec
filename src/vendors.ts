@@ -155,7 +155,7 @@ export function parseProcpar(text: string): Map<string, string[]> {
             i++;
             const vline = (lines[i] || '').trim();
             const cnt = parseInt(vline);
-            let vals: string[] = [];
+            let vals: string[];
             if (basic === '2') {
                 const strs: string[] = [];
                 let rest = vline.replace(/^\d+\s*/, '');

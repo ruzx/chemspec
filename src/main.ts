@@ -8,6 +8,8 @@ import { processDoc } from './processing';
 import { CardOptions, SpectrumCard } from './embed';
 import { VIEW_TYPE_WORKSPACE, WorkspaceView } from './workspace';
 import { OpenSpectrumModal, promptModal } from './modals';
+import { isHoseTable, setHoseTable } from './chem/hose';
+import { inflate } from './mnova';
 import { AutoWatcher } from './autowatch';
 
 const VIEW_TYPE_FILE = 'chemspec-file-view';
@@ -18,6 +20,7 @@ export default class ChemSpecPlugin extends Plugin {
     private observer: MutationObserver | null = null;
     private vault!: VaultSource;
     watcher!: AutoWatcher;
+    shiftTableName = '';
 
     async onload() {
         await this.loadSettings();
@@ -37,6 +40,8 @@ export default class ChemSpecPlugin extends Plugin {
         this.addCommand({ id: 'process-all', name: 'Process all datasets in watched folders (re-run)', callback: () => void this.watcher.processAll(true) });
         this.addCommand({ id: 'toggle-auto', name: 'Toggle automatic processing of new datasets', callback: async () => { this.settings.autoProcess = !this.settings.autoProcess; if (this.settings.autoProcess && !this.settings.autoBaselineDone) await this.watcher.baseline(); await this.saveSettings(); new Notice(`ChemSpec auto-processing ${this.settings.autoProcess ? 'ON for ' + this.settings.autoWatchFolders : 'OFF'}`); } });
         this.app.workspace.onLayoutReady(() => this.watcher.start());
+        this.app.workspace.onLayoutReady(() => void this.loadShiftTable());
+        this.addCommand({ id: 'load-shift-table', name: 'Reload 13C shift table', callback: () => void this.loadShiftTable(true) });
 
         const exts = this.extList(this.settings.supportedExtensions);
         try { this.registerExtensions(exts, VIEW_TYPE_FILE); }
@@ -65,8 +70,8 @@ export default class ChemSpecPlugin extends Plugin {
                     el.querySelectorAll?.('.internal-embed').forEach((e) => this.checkEmbed(e as HTMLElement));
                 });
             });
-            this.observer.observe(document.body, { childList: true, subtree: true });
-            document.querySelectorAll('.internal-embed').forEach((e) => this.checkEmbed(e as HTMLElement));
+            this.observer.observe(activeDocument.body, { childList: true, subtree: true });
+            activeDocument.querySelectorAll('.internal-embed').forEach((e) => this.checkEmbed(e as HTMLElement));
         });
 
         // ```nmr  one dataset per line; options: overlay|stack, range: a, b, height: px, labels: off
@@ -192,10 +197,27 @@ export default class ChemSpecPlugin extends Plugin {
         for (const [k, d] of docs.entries()) {
             const vaultPath = d.spec.source && d.spec.source !== 'pubnmr' && !d.spec.source.startsWith('local:') ? (d.saveTarget && !d.dirty && d.saveTarget.endsWith('.nmr') && (await this.app.vault.adapter.exists(d.saveTarget)) ? d.saveTarget : d.spec.source) : '';
             if (vaultPath && !d.dirty) { const o = await ws.openPath(vaultPath, k > 0); if (!first) first = o; continue; }
-            const c: SpecDoc = { ...d, id: newId(), proc: { ...d.proc }, ann: JSON.parse(JSON.stringify(d.ann)), cache: {}, view: d.view ? { ...d.view } : undefined };
+            const c: SpecDoc = { ...d, id: newId(), proc: { ...d.proc }, ann: JSON.parse(JSON.stringify(d.ann)) as SpecDoc['ann'], cache: {}, view: d.view ? { ...d.view } : undefined };
             processDoc(c); ws.addDoc(c, k > 0); if (!first) first = c;
         }
     }
+
+    /** Load the optional 13C environment table from the vault. */
+    async loadShiftTable(notify = false) {
+        const path = normalizePath(this.settings.shiftTablePath || '');
+        setHoseTable(null); this.shiftTableName = '';
+        if (!path || !(await this.app.vault.adapter.exists(path))) { if (notify) new Notice(`ChemSpec: no shift table at ${path || '(empty path)'}.`); return; }
+        try {
+            let bytes: Uint8Array = new Uint8Array(await this.app.vault.adapter.readBinary(path));
+            if (/\.gz$/i.test(path)) { const out = await inflate(bytes, 'gzip', 256 << 20); if (!out) throw new Error('could not decompress'); bytes = out; }
+            const t: unknown = JSON.parse(new TextDecoder().decode(bytes));
+            if (!isHoseTable(t)) throw new Error('not a ChemSpec shift table');
+            setHoseTable(t); this.shiftTableName = t.source;
+            if (notify) new Notice(`ChemSpec: 13C shift table loaded (${t.source}).`);
+        } catch (e) { new Notice(`ChemSpec: shift table not loaded: ${e instanceof Error ? e.message : String(e)}`); }
+    }
+
+    shiftTableInfo(): string { return this.shiftTableName ? `Loaded: ${this.shiftTableName}.` : 'Not loaded.'; }
 
     async loadSettings() {
         const saved: unknown = await this.loadData();

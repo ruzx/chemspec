@@ -5,6 +5,9 @@
 import { AssignLabel, ChemSpecSettings, SOLVENTS, SpecDoc, StructureInfo } from './types';
 import { Mol, parseAnyStructure, parseMolfile } from './chem/mol';
 import { PredSignal, predict } from './chem/predict';
+import { hoseTable } from './chem/hose';
+
+const predictionMethod = (nucleus: string) => /13C/i.test(nucleus) && hoseTable() ? 'Environment table (nmrshiftdb2), increment rules where no match' : 'Increment prediction';
 import { assign13C, assign1H, assignmentScore } from './chem/assign';
 import { Band, assignIR, expectedBands, functionalGroups, simulateIR } from './chem/ir';
 import { Adduct, ionComposition, ionMz, isotopePattern, ppmError } from './chem/mass';
@@ -46,7 +49,7 @@ export function predictedDoc(doc: SpecDoc, st: ChemSpecSettings): SpecDoc | null
     if (s.kind === 'NMR') {
         const nuc = s.nucleus || '1H';
         const sig = predict(m, nuc).map((p) => ({ shift: p.shift, n: p.n, mult: p.mult, J: p.J }));
-        const d = simulateSignals(sig, { nucleus: nuc, sf: s.sf || 400, solvent: s.solvent || '', title: `Predicted ${nuc}`, format: 'Increment prediction' }, st, false);
+        const d = simulateSignals(sig, { nucleus: nuc, sf: s.sf || 400, solvent: s.solvent || '', title: `Predicted ${nuc}`, format: predictionMethod(nuc) }, st, false);
         d.predicted = true; d.color = '#9333ea';
         return d;
     }
@@ -158,7 +161,7 @@ export function standalonePrediction(mol: Mol, info: StructureInfo, nucleus: str
     const pred = predict(mol, nucleus);
     const sig = pred.map((p) => ({ shift: p.shift, n: p.n, mult: p.mult, J: p.J }));
     const name = info.name || 'structure';
-    const d = simulateSignals(sig, { nucleus, sf, solvent: 'CDCl3', title: `Predicted ${nucleus} – ${name}`, format: 'Increment prediction' }, st, true);
+    const d = simulateSignals(sig, { nucleus, sf, solvent: 'CDCl3', title: `Predicted ${nucleus} – ${name}`, format: predictionMethod(nucleus) }, st, true);
     d.structure = info; d.mol = mol;
     if (/13C/i.test(nucleus)) d.ann.assign = pred.map((p) => ({ x: p.shift, atoms: [...p.atoms], label: p.label, pred: p.shift, kind: 'peak' as const }));
     else {

@@ -23,6 +23,7 @@ export const DEFAULT_SETTINGS: ChemSpecSettings & { recentFiles: string[] } = {
     defaultLB: 0.3,
     defaultZF: 2,
     saveFolder: '',
+    shiftTablePath: 'ChemSpec/chemspec-hose-13c.json.gz',
     hotkeyPan: 'p', hotkeyZoom: 'z', hotkeyIntegrate: 'i', hotkeyMultiplet: 'm', hotkeyPeak: 'k',
     defaultNmrRangeMax: 12.0,
     defaultNmrRangeMin: -1.0,
@@ -61,9 +62,9 @@ export class ChemSpecSettingTab extends PluginSettingTab {
         const color = (name: string, key: 'lineColor' | 'integralColor' | 'multipletColor' | 'peakColor') =>
             new Setting(containerEl).setName(name).addColorPicker((c) => c.setValue(s[key]).onChange((v) => { s[key] = v; save(); }));
         color('Spectrum line', 'lineColor'); color('Integrals', 'integralColor'); color('Multiplets', 'multipletColor'); color('Peak labels', 'peakColor');
-        new Setting(containerEl).setName('Line width').addSlider((sl) => sl.setLimits(0.5, 3, 0.1).setValue(s.lineWidth).setDynamicTooltip().onChange((v) => { s.lineWidth = v; save(); }));
+        new Setting(containerEl).setName('Line width').addSlider((sl) => sl.setLimits(0.5, 3, 0.1).setValue(s.lineWidth).onChange((v) => { s.lineWidth = v; save(); }));
         new Setting(containerEl).setName('Embed height (px)').addText((t) => t.setValue(String(s.canvasHeight)).onChange((v) => { s.canvasHeight = Math.max(200, num(v, 460)); save(); }));
-        new Setting(containerEl).setName('Peak label decimals').addSlider((sl) => sl.setLimits(0, 4, 1).setValue(s.peakDecimals).setDynamicTooltip().onChange((v) => { s.peakDecimals = v; save(); }));
+        new Setting(containerEl).setName('Peak label decimals').addSlider((sl) => sl.setLimits(0, 4, 1).setValue(s.peakDecimals).onChange((v) => { s.peakDecimals = v; save(); }));
         const tog = (name: string, key: 'showPeakLabels' | 'showIntegrals' | 'showMultiplets' | 'showGrid' | 'showLegend') =>
             new Setting(containerEl).setName(name).addToggle((t) => t.setValue(s[key]).onChange((v) => { s[key] = v; save(); }));
         tog('Show peak labels', 'showPeakLabels'); tog('Show integrals', 'showIntegrals'); tog('Show multiplets', 'showMultiplets'); tog('Show grid', 'showGrid'); tog('Show legend for overlays', 'showLegend');
@@ -77,9 +78,15 @@ export class ChemSpecSettingTab extends PluginSettingTab {
         new Setting(containerEl).setName('Default line broadening (Hz)').addText((t) => t.setValue(String(s.defaultLB)).onChange((v) => { s.defaultLB = num(v, 0.3); save(); }));
         new Setting(containerEl).setName('Default zero filling').addDropdown((d) => d.addOptions({ '1': 'None', '2': '×2', '4': '×4', '8': '×8' }).setValue(String(s.defaultZF)).onChange((v) => { s.defaultZF = parseInt(v); save(); }));
         new Setting(containerEl).setName('Auto peak picking sensitivity').setDesc('Threshold in multiples of the noise level (lower = more peaks).')
-            .addSlider((sl) => sl.setLimits(3, 30, 1).setValue(s.peakSensitivity).setDynamicTooltip().onChange((v) => { s.peakSensitivity = v; save(); }));
+            .addSlider((sl) => sl.setLimits(3, 30, 1).setValue(s.peakSensitivity).onChange((v) => { s.peakSensitivity = v; save(); }));
         new Setting(containerEl).setName('Save folder').setDesc('Where processed .nmr files are written. Empty = next to the original data.')
             .addText((t) => t.setValue(s.saveFolder).onChange((v) => { s.saveFolder = v; save(); }));
+
+        new Setting(containerEl).setName('Prediction').setHeading();
+        const tableInfo = this.plugin.shiftTableInfo();
+        new Setting(containerEl).setName('13C shift table').setDesc(`Optional table built from nmrshiftdb2 data (download it from the ChemSpec releases page). With it, 13C prediction uses matching atom environments; without it, increment rules. ${tableInfo}`)
+            .addText((t) => t.setPlaceholder('ChemSpec/chemspec-hose-13c.json.gz').setValue(s.shiftTablePath).onChange((v) => { s.shiftTablePath = v.trim(); save(); }))
+            .addButton((b) => b.setButtonText('Load').onClick(async () => { await this.plugin.loadShiftTable(true); this.display(); }));
 
         new Setting(containerEl).setName('Files').setHeading();
         new Setting(containerEl).setName('Open these extensions in ChemSpec').setDesc('Clicking such a file in the explorer opens the viewer. Reload the plugin to apply.')
@@ -105,7 +112,7 @@ export class ChemSpecSettingTab extends PluginSettingTab {
         at('NMR log', 'Keeps a table of all processed spectra in “NMR log.md”.', 'autoLog');
         at('Also process JCAMP / Mnova / NMReDATA files', 'Not only spectrometer folders.', 'autoFiles');
         at('Open the report when done', '', 'autoOpenReport');
-        new Setting(containerEl).setName('Rescan interval (minutes)').setDesc('Safety net for files that arrive without a vault event (e.g. synced while Obsidian was closed). Reload to apply.').addSlider((sl) => sl.setLimits(1, 30, 1).setValue(s.autoScanMinutes).setDynamicTooltip().onChange((v) => { s.autoScanMinutes = v; save(); }));
+        new Setting(containerEl).setName('Rescan interval (minutes)').setDesc('Safety net for files that arrive without a vault event (e.g. synced while Obsidian was closed). Reload to apply.').addSlider((sl) => sl.setLimits(1, 30, 1).setValue(s.autoScanMinutes).onChange((v) => { s.autoScanMinutes = v; save(); }));
         new Setting(containerEl).setName('Forget processed datasets').setDesc(`${s.autoSeen.length} dataset(s) remembered as already processed / pre-existing.`).addButton((b) => b.setButtonText('Reset').onClick(async () => { s.autoSeen = []; s.autoBaselineDone = false; await this.plugin.saveSettings(); this.display(); }));
 
         new Setting(containerEl).setName('Hotkeys (hover a plot)').setHeading();

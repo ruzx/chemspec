@@ -3,7 +3,7 @@
    Uses Obsidian theme variables so it follows light / dark mode.
    ─────────────────────────────────────────────────────────── */
 
-.cs-host { padding: 0 !important; overflow: hidden !important; }
+.cs-host.cs-host.cs-host { padding: 0; overflow: hidden; }
 
 .cs-app {
     --cs-chrome: var(--background-secondary);
@@ -134,7 +134,7 @@
 .cs-table tbody tr { cursor: pointer; }
 .cs-table tbody tr:hover td { background: var(--cs-hover); }
 .cs-table td.cs-del { width: 24px; padding: 0 2px; }
-.cs-edit { text-decoration: underline dotted var(--text-faint); text-underline-offset: 3px; }
+.cs-edit { border-bottom: 1px dotted var(--text-faint); }
 .cs-edit.is-ref { font-weight: 700; color: var(--cs-active); }
 .cs-kv td:first-child { width: 42%; }
 .cs-kv td { user-select: text; cursor: text; }
@@ -151,7 +151,7 @@
 .cs-sb-mod.is-dirty { color: var(--color-orange, #e67e22); }
 
 /* ── embed card ──────────────────────────────────────────── */
-.cs-embed { display: block !important; width: 100%; }
+.cs-embed.cs-embed.cs-embed { display: block; width: 100%; }
 .cs-card { display: flex; flex-direction: column; width: 100%; margin: 10px 0; border: 1px solid var(--background-modifier-border); border-radius: 8px; background: var(--background-primary); overflow: hidden; box-shadow: 0 1px 3px rgba(0,0,0,0.05); font-family: var(--font-interface); font-size: 12.5px; }
 .cs-card.is-fill { height: 100%; margin: 0; border: none; border-radius: 0; box-shadow: none; }
 .cs-card-head { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; padding: 4px 6px 4px 10px; background: var(--background-secondary); border-bottom: 1px solid var(--background-modifier-border); min-height: 34px; }
@@ -165,7 +165,7 @@
 .cs-card-body { flex: 1; position: relative; min-height: 120px; }
 .cs-card-msg { padding: 14px; color: var(--text-muted); }
 .cs-card-msg.is-error { color: var(--text-error); }
-.cs-fileview { padding: 0 !important; overflow: hidden !important; }
+.cs-fileview.cs-fileview.cs-fileview { padding: 0; overflow: hidden; }
 
 .cs-prompt { border-top: none; }
 .cs-prompt .setting-item-control input { width: 100%; }
@@ -196,8 +196,8 @@
 .cs-hrms-head { display: flex; align-items: center; gap: 8px; }
 .cs-hrms-icon svg { width: 16px; height: 16px; color: var(--text-accent, var(--interactive-accent)); }
 .cs-hrms-title { font-weight: 600; flex: 1; }
-.cs-pass { background: rgba(22,163,74,0.15) !important; color: #16a34a !important; }
-.cs-fail { background: rgba(220,38,38,0.14) !important; color: #dc2626 !important; }
+.cs-pass.cs-pass.cs-pass { background: rgba(22,163,74,0.15); color: #16a34a; }
+.cs-fail.cs-fail.cs-fail { background: rgba(220,38,38,0.14); color: #dc2626; }
 .cs-iso { display: flex; align-items: flex-end; gap: 10px; padding: 4px 2px 0; border-bottom: 1px solid var(--background-modifier-border); }
 .cs-iso-bar { display: flex; flex-direction: column; align-items: center; gap: 1px; font-size: 9.5px; font-family: var(--font-monospace); }
 .cs-iso-fill { width: 3px; background: var(--text-accent, var(--interactive-accent)); border-radius: 1px 1px 0 0; }

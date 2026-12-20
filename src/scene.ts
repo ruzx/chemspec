@@ -297,7 +297,7 @@ export function renderScene(p: Painter, sc: Scene, L: Layout): { atoms: AtomPos[
     const all = [doc, ...sc.overlays];
     for (let k = all.length - 1; k >= 0; k--) {
         const d = all[k]; const ym0k = yMap(sc, L, d, d.predicted ? 0 : k);
-        const ym: YMap = d.predicted && isNMR(doc) ? { toPx: (y) => ym0k.base - (ym0k.base - ym0k.toPx(y)) * 0.6, fromPx: ym0k.fromPx, base: ym0k.base } : ym0k;
+        const ym: YMap = d.predicted && isNMR(doc) ? { toPx: (y) => ym0k.base - (ym0k.base - ym0k.toPx(y)) * 0.6, fromPx: (px) => ym0k.fromPx(px), base: ym0k.base } : ym0k;
         const col = k === 0 ? T.line : (d.color || T.overlay[(k - 1) % T.overlay.length]);
         if (d.spec.stick) {
             const segs: number[] = [];

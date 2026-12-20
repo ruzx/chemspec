@@ -20,7 +20,7 @@ type Fmt = 'deflate' | 'deflate-raw' | 'gzip';
 
 /** Inflate; returns whatever could be decoded before an error (trailing junk is common). */
 export async function inflate(bytes: Uint8Array, fmt: Fmt, maxOut = 64 << 20): Promise<Uint8Array | null> {
-    const DS = (globalThis as unknown as { DecompressionStream?: new (f: string) => TransformStream<Uint8Array, Uint8Array> }).DecompressionStream;
+    const DS = (window as unknown as { DecompressionStream?: new (f: string) => TransformStream<Uint8Array, Uint8Array> }).DecompressionStream;
     if (!DS) return null;
     const ds = new DS(fmt);
     const writer = ds.writable.getWriter();

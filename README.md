@@ -14,9 +14,11 @@ An offline spectroscopy **workspace** for Obsidian: open, process, analyse and r
 
 **Analysis.** Automatic peak picking, integration and multiplet analysis (s, d, t, q, p, hept, dd, dt, td, ddd) with *J* values, editable tables and a one-click ACS-style report line. CV: E<sub>pa</sub>/E<sub>pc</sub>, E<sub>½</sub>, ΔE<sub>p</sub>, Fc⁺/Fc referencing.
 
-**Structures, prediction and assignment.** Attach a structure (paste SMILES or molfile, load a file, or draw it in ChemEdit); it is drawn in the plot with atom numbers and linked highlighting. Built-in ¹H and ¹³C shift prediction from published increment rules, predicted overlays, and automatic assignment of signals to atoms as a quick structure check. IR bands are labelled from functional groups.
+**Structures, prediction and assignment.** Attach a structure (paste SMILES or molfile, load a file, or draw it in ChemEdit); it is drawn in the plot with atom numbers and linked highlighting. Built-in ¹H and ¹³C shift prediction, predicted overlays, and automatic assignment of signals to atoms as a quick structure check. IR bands are labelled from functional groups.
 
 ![Structure-based assignment](docs/structure-1h.png)
+
+**Better ¹³C prediction (optional).** Download `chemspec-hose-13c.json.gz` from the [Releases](https://github.com/ruzx/chemspec/releases) page and put it in `ChemSpec/` in your vault (or set its path in Settings ▸ Prediction). ¹³C shifts are then predicted from matching atom environments (HOSE-style codes, Bremser 1978) in nmrshiftdb2 data, with increment rules for anything not found. On 6,374 held-out molecules the mean error was 2.6 ppm (median 1.0 ppm), against 5.5 ppm (median 3.3 ppm) for increment rules alone. The table is derived from [nmrshiftdb2](https://nmrshiftdb.nmr.uni-koeln.de) and keeps its open data licence; the plugin code stays MIT.
 
 **Automatic processing.** Watch vault folders: when a new Bruker or Varian experiment folder arrives, ChemSpec processes it (phase, baseline, referencing, peaks, multiplets, integrals), checks it against the structure in the matching experiment note, and saves the `.nmr` file, a figure, a report note and a line in an NMR log.
 

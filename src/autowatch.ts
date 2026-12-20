@@ -39,7 +39,7 @@ export class AutoWatcher {
     private onFile(path: string) {
         if (!this.st.autoProcess || !this.watched(path)) return;
         const name = baseName(path);
-        let dir: string | null = null;
+        let dir: string;
         if (DATA_FILES.test(name)) {
             dir = dirName(path);
             if (/^pdata\/\d+$/.test(dir.split('/').slice(-2).join('/'))) dir = dirName(dirName(dir));
@@ -51,7 +51,7 @@ export class AutoWatcher {
             if (!/\.\w+$/.test(name)) window.setTimeout(() => void this.scanFolder(path, false), 4000);
             return;
         }
-        if (dir) this.arm(dir);
+        this.arm(dir);
     }
 
     private arm(dir: string) {

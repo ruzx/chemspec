@@ -28,7 +28,7 @@ interface Btn { icon: string; title: string; label?: string; run: () => void; on
 
 export function download(name: string, data: BlobPart, type: string) {
     const url = URL.createObjectURL(new Blob([data], { type }));
-    const a = document.body.createEl('a', { href: url }); a.download = name; a.click(); a.remove();
+    const a = activeDocument.body.createEl('a', { href: url }); a.download = name; a.click(); a.remove();
     window.setTimeout(() => URL.revokeObjectURL(url), 2000);
 }
 
@@ -351,7 +351,7 @@ export class WorkspaceView extends ItemView {
     openFromVault() { new OpenSpectrumModal(this.app, (p) => void this.openPath(p)).open(); }
 
     openFromComputer(folder: boolean) {
-        const inp = document.body.createEl('input', { type: 'file' });
+        const inp = activeDocument.body.createEl('input', { type: 'file' });
         inp.multiple = true;
         if (folder) inp.setAttribute('webkitdirectory', '');
         inp.addClass('cs-hidden');
@@ -846,12 +846,12 @@ export class WorkspaceView extends ItemView {
     }
 
     private structureFromVault() {
-        new StructureFileModal(this.app, async (path) => {
+        new StructureFileModal(this.app, (path) => void (async () => {
             let t = await this.app.vault.adapter.read(path);
             if (/\.sdf$/i.test(path)) t = t.split('$$$$')[0];
             if (/\.(smi|smiles)$/i.test(path)) t = t.trim().split(/\s+/)[0];
             await this.attachStructure(t, path.split('/').pop()?.replace(/\.[^.]+$/, ''));
-        }).open();
+        })()).open();
     }
 
     async attachStructure(text: string, name?: string) {
@@ -940,7 +940,7 @@ export class WorkspaceView extends ItemView {
             const assigned = new Map<number, string>(); for (const q of d.ann.assign) for (const a of q.atoms) assigned.set(a, q.kind === 'mult' ? T.multiplet : T.peak);
             drawStructure(sp, mol, { x: 0, y: 0, w: W, h: H }, T, { numbers: true, hl: v.hl?.atoms || new Set(), hlColor: '#7c3aed', assigned, frame: false });
             const el = new DOMParser().parseFromString(sp.toString(), 'image/svg+xml').documentElement;
-            box.appendChild(document.importNode(el, true));
+            box.appendChild(activeDocument.importNode(el, true));
             box.ondblclick = () => void this.drawStructure();
             const c = composition(mol);
             const t = sec.createEl('table', { cls: 'cs-table cs-kv' });
@@ -965,7 +965,7 @@ export class WorkspaceView extends ItemView {
         if (res) {
             const q = pa.createDiv({ cls: 'cs-assign-summary is-' + res.quality });
             q.createSpan({ cls: 'cs-badge', text: res.quality === 'good' ? '✓ consistent' : res.quality === 'fair' ? '≈ partly consistent' : '✗ check structure' });
-            q.createSpan({ text: ` ${res.assigned}/${res.total} ${d.spec.kind === 'IR' ? 'expected bands found' : 'signals assigned'}` + (res.mad === res.mad ? ` · mean |Δδ| ${res.mad.toFixed(/13C/i.test(d.spec.nucleus || '') ? 1 : 2)} ppm` : '') });
+            q.createSpan({ text: ` ${res.assigned}/${res.total} ${d.spec.kind === 'IR' ? 'expected bands found' : 'signals assigned'}` + (!Number.isNaN(res.mad) ? ` · mean |Δδ| ${res.mad.toFixed(/13C/i.test(d.spec.nucleus || '') ? 1 : 2)} ppm` : '') });
             const ir = d.spec.kind === 'IR' || d.spec.kind === 'RAMAN';
             const tb = this.table(pa, ir ? ['Band', 'Range (cm⁻¹)', 'Found'] : ['Atoms', 'δ pred', isNMR(d) && !/13C/i.test(d.spec.nucleus || '') ? 'Mult. pred' : 'n', 'δ exp', 'Δ']);
             for (const row of res.rows) {

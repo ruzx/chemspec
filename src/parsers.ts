@@ -223,7 +223,7 @@ function normalizeMax(y: Float64Array, to: number) {
 
 // ── delimited text (CSV / TSV / XY / DAT / CV exports) ───────
 export function parseDelimited(text: string, fileName: string): Spectrum {
-    const lines = text.replace(/^﻿/, '').replace(/\r/g, '').split('\n');
+    const lines = text.replace(/^\uFEFF/, '').replace(/\r/g, '').split('\n');
     const sample = lines.filter((l) => l.trim()).slice(0, 200).join('\n');
     const semi = (sample.match(/;/g) || []).length, tabs = (sample.match(/\t/g) || []).length;
     const delim: RegExp = tabs > 0 && tabs >= semi ? /\t/ : semi > 0 ? /;/ : /,|\s+/;

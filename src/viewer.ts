@@ -216,7 +216,7 @@ export class Viewer {
     pushUndo() { this.undoStack.push(this.snap()); if (this.undoStack.length > 100) this.undoStack.shift(); this.redoStack = []; }
     private restore(s: Snapshot) {
         const procChanged = s.proc !== JSON.stringify(this.doc.proc);
-        this.doc.ann = JSON.parse(s.ann); this.doc.proc = JSON.parse(s.proc);
+        this.doc.ann = JSON.parse(s.ann) as SpecDoc['ann']; this.doc.proc = JSON.parse(s.proc) as SpecDoc['proc'];
         if (this.doc.proc.pivot === null) this.doc.proc.pivot = NaN;
         if (procChanged) processDoc(this.doc);
         this.touched(procChanged ? 'proc' : 'ann');
@@ -495,7 +495,7 @@ export class Viewer {
         this.pushUndo();
         const r = autoAssign(d, this.host.settings);
         this.lastAssign = r;
-        if (r) new Notice(r.mad === r.mad ? `Assigned ${r.assigned}/${r.total} signals · mean |Δδ| ${r.mad.toFixed(/13C/i.test(d.spec.nucleus || '') ? 1 : 2)} ppm · ${r.quality}` : `IR: ${r.assigned}/${r.total} expected bands found · ${r.quality}`);
+        if (r) new Notice(!Number.isNaN(r.mad) ? `Assigned ${r.assigned}/${r.total} signals · mean |Δδ| ${r.mad.toFixed(/13C/i.test(d.spec.nucleus || '') ? 1 : 2)} ppm · ${r.quality}` : `IR: ${r.assigned}/${r.total} expected bands found · ${r.quality}`);
         else new Notice('Automatic assignment is available for ¹H, ¹³C and IR spectra.');
         this.host.onAssign?.(r);
         this.touched('ann');
@@ -538,7 +538,7 @@ export class Viewer {
         const el = this.el;
         el.addEventListener('pointerdown', (e) => this.onDown(e));
         el.addEventListener('pointermove', (e) => this.onMove(e));
-        el.addEventListener('pointerup', (e) => this.onUp(e));
+        el.addEventListener('pointerup', (e) => void this.onUp(e));
         el.addEventListener('pointercancel', (e) => { this.pointers.delete(e.pointerId); this.drag = null; this.pinch = null; this.requestDraw(); });
         el.addEventListener('pointerleave', () => { this.hover = null; this.host.onCursor?.(null); this.readout.hide(); if (this.compact) this.active = false; this.requestDraw(); });
         el.addEventListener('wheel', (e) => this.onWheel(e), { passive: false });

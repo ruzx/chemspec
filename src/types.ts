@@ -28,6 +28,8 @@ export interface ChemSpecSettings {
     defaultLB: number;
     defaultZF: number;
     saveFolder: string;
+    /** Vault path of the optional 13C environment table (.json or .json.gz). */
+    shiftTablePath: string;
     hotkeyPan: string;
     hotkeyZoom: string;
     hotkeyIntegrate: string;

@@ -164,7 +164,7 @@ export function figureView(doc: SpecDoc, st: ChemSpecSettings) {
 export function figureScene(doc: SpecDoc, st: ChemSpecSettings, title: string): Scene {
     const is13 = /13C/i.test(doc.spec.nucleus || '');
     return {
-        doc, overlays: [], view: figureView(doc, st), st, theme: makeTheme(document.body, st, true),
+        doc, overlays: [], view: figureView(doc, st), st, theme: makeTheme(activeDocument.body, st, true),
         flags: { peakLabels: is13 || doc.spec.kind !== 'NMR', integrals: !is13, multiplets: !is13, grid: false, legend: false, stack: 'stack' },
         compact: false, title, mol: doc.mol ?? null, structure: doc.structure, showStructure: !!doc.structure,
     };
@@ -293,7 +293,7 @@ export async function autoProcess(app: App, st: ChemSpecSettings, doc: SpecDoc, 
     }
     if (o.appendToExperiment && expNote && reportPath) {
         const add = `\n\n### ${s.nucleus || 'NMR'} (auto, ${new Date().toISOString().slice(0, 10)})\n${report}\n![[${figures[0] || reportPath}]]\n[[${reportPath.replace(/\.md$/, '')}|Full report]]\n`;
-        await app.vault.process(expNote, (t) => t.includes(reportPath!.replace(/\.md$/, '')) ? t : t + add);
+        await app.vault.process(expNote, (t) => t.includes(reportPath.replace(/\.md$/, '')) ? t : t + add);
     }
     if (o.log && reportPath) await appendLog(app, out, doc, reportPath, cls, assign);
     const nSig = cls.filter((c) => c.kind === 'signal').length;
@@ -330,7 +330,7 @@ function reportNote(doc: SpecDoc, r: { report: string; cls: Classified[]; figure
         L.push('## Peaks', '', [...doc.ann.peaks].sort((a, b) => b - a).map((p) => { const q = asg.find((z) => Math.abs(z.x - p) < 1e-6); return p.toFixed(/13C/i.test(s.nucleus || '') ? 1 : 2) + (q ? ` (${q.label})` : ''); }).join(', '), '');
     }
     if (r.assign) {
-        L.push('## Structure check', '', `${r.assign.quality === 'good' ? '✅ consistent' : r.assign.quality === 'fair' ? '⚠️ partly consistent' : '❌ check structure'} — ${r.assign.assigned}/${r.assign.total} signals assigned${r.assign.mad === r.assign.mad ? `, mean |Δδ| ${r.assign.mad.toFixed(/13C/i.test(s.nucleus || '') ? 1 : 2)} ppm` : ''} (increment prediction).`, '');
+        L.push('## Structure check', '', `${r.assign.quality === 'good' ? '✅ consistent' : r.assign.quality === 'fair' ? '⚠️ partly consistent' : '❌ check structure'} — ${r.assign.assigned}/${r.assign.total} signals assigned${!Number.isNaN(r.assign.mad) ? `, mean |Δδ| ${r.assign.mad.toFixed(/13C/i.test(s.nucleus || '') ? 1 : 2)} ppm` : ''} (increment prediction).`, '');
         L.push('| Atoms | δ pred | δ exp | Δ |', '|---|---|---|---|');
         for (const row of r.assign.rows) L.push(`| ${row.label} | ${row.pred.toFixed(2)} | ${row.exp !== null ? row.exp.toFixed(2) : '–'} | ${row.dev !== null ? (row.dev >= 0 ? '+' : '') + row.dev.toFixed(2) : '–'} |`);
         L.push('');

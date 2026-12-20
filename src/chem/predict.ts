@@ -5,6 +5,7 @@
 //  organic molecules — good for assignment and teaching.
 // ─────────────────────────────────────────────────────────────
 import { Mol, bondBetween } from './mol';
+import { hoseShift, hoseTable } from './hose';
 
 export interface PredSignal {
     atoms: number[];      // host heavy atoms (0-based)
@@ -62,7 +63,7 @@ export function classify(m: Mol, x: number, from: number): Sub {
             return A.h >= 2 ? 'NH2' : A.h === 1 ? 'NHR' : 'NR2';
         }
         case 'S': return nb.filter((e) => m.atoms[e.n].el === 'O' && m.bonds[e.b].order === 2).length >= 2 ? 'SO2R' : 'SR';
-        case 'F': case 'Cl': case 'Br': case 'I': return A.el as Sub;
+        case 'F': case 'Cl': case 'Br': case 'I': return A.el;
         default: return 'other';
     }
 }
@@ -303,7 +304,8 @@ export function predict13C(m: Mol): PredSignal[] {
     m.atoms.forEach((a, k) => { if (a.el === 'C') byCls.set(m.sym[k], [...(byCls.get(m.sym[k]) || []), k]); });
     const out: PredSignal[] = [];
     for (const atoms of byCls.values()) {
-        const s = shift13C(m, atoms[0]);
+        const t = hoseTable(); const h = t ? hoseShift(t, m, atoms[0]) : null;
+        const s = h ? h.shift : shift13C(m, atoms[0]);
         out.push({ atoms, shift: Math.round(s * 10) / 10, n: atoms.length, mult: 's', J: [], exch: false, label: 'C-' + atoms.map((a) => a + 1).join(','), nucleus: '13C' });
     }
     return out.sort((a, b) => b.shift - a.shift);

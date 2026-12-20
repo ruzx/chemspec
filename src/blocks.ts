@@ -144,8 +144,8 @@ export function tlcBlock(src: string, el: HTMLElement) {
     const w = Math.max(220, lanes.length * 72 + 90), h = 280;
     const ns = 'http://www.w3.org/2000/svg';
     const wrap = el.createDiv({ cls: 'cs-tlc' });
-    const svg = document.createElementNS(ns, 'svg'); svg.setAttribute('viewBox', `0 0 ${w} ${h}`); svg.setAttribute('width', String(w)); svg.setAttribute('height', String(h));
-    const add = (tag: string, at: Record<string, string | number>, text?: string) => { const e = document.createElementNS(ns, tag); for (const k in at) e.setAttribute(k, String(at[k])); if (text) e.textContent = text; svg.appendChild(e); return e; };
+    const svg = activeDocument.createElementNS(ns, 'svg'); svg.setAttribute('viewBox', `0 0 ${w} ${h}`); svg.setAttribute('width', String(w)); svg.setAttribute('height', String(h));
+    const add = (tag: string, at: Record<string, string | number>, text?: string) => { const e = activeDocument.createElementNS(ns, tag); for (const k in at) e.setAttribute(k, String(at[k])); if (text) e.textContent = text; svg.appendChild(e); return e; };
     const uv = /uv/i.test(stain), km = /kmno4|permanganate/i.test(stain), van = /vanillin|anisaldehyde|cam|hanessian/i.test(stain);
     add('rect', { x: 10, y: 10, width: w - 20, height: h - 30, rx: 6, fill: uv ? '#a7f3d0' : km ? '#f9a8d4' : '#f8fafc', stroke: '#cbd5e1' });
     const base = h - 50, front = 32;

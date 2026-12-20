@@ -43,7 +43,7 @@ export function parseSmiles(smi: string): Mol {
             else ringOpen.set(n, { a: prev, order: pendingOrder });
             pendingOrder = 0; continue;
         }
-        let atom: Atom | null = null;
+        let atom: Atom | null;
         if (c === '[') {
             const end = s.indexOf(']', i); if (end < 0) throw new Error('Unclosed [ in SMILES');
             const body = s.substring(i + 1, end);

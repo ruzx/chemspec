@@ -9,9 +9,9 @@ import { PredSignal } from './predict';
 /** Hungarian algorithm for an n×m cost matrix (n ≤ m). Returns column for each row. */
 export function hungarian(cost: number[][]): number[] {
     const n = cost.length, m = cost[0]?.length || 0;
-    const INF = 1e18; const u = new Array(n + 1).fill(0), v = new Array(m + 1).fill(0), p = new Array(m + 1).fill(0), way = new Array(m + 1).fill(0);
+    const INF = 1e18; const u = new Array<number>(n + 1).fill(0), v = new Array<number>(m + 1).fill(0), p = new Array<number>(m + 1).fill(0), way = new Array<number>(m + 1).fill(0);
     for (let i = 1; i <= n; i++) {
-        p[0] = i; let j0 = 0; const minv = new Array(m + 1).fill(INF); const used = new Array(m + 1).fill(false);
+        p[0] = i; let j0 = 0; const minv = new Array<number>(m + 1).fill(INF); const used = new Array<boolean>(m + 1).fill(false);
         do {
             used[j0] = true; const i0 = p[j0]; let delta = INF, j1 = 0;
             for (let j = 1; j <= m; j++) if (!used[j]) {
@@ -24,7 +24,7 @@ export function hungarian(cost: number[][]): number[] {
         } while (p[j0] !== 0);
         do { const j1 = way[j0]; p[j0] = p[j1]; j0 = j1; } while (j0);
     }
-    const res = new Array(n).fill(-1);
+    const res = new Array<number>(n).fill(-1);
     for (let j = 1; j <= m; j++) if (p[j]) res[p[j] - 1] = j - 1;
     return res;
 }

@@ -1,6 +1,6 @@
 {
     "name": "chemspec",
-    "version": "1.4.0",
+    "version": "1.2.0",
     "description": "Offline NMR, IR, MS, LC/GC, UV-Vis, XRD and CV processing with structure-based prediction and auto-assignment, inside your lab notebook.",
     "author": "Ruzal Sitdikov",
     "main": "main.js",
