@@ -1,6 +1,5 @@
 # ChemSpec
 
-[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.PENDING.svg)](https://doi.org/10.5281/zenodo.PENDING)
 
 An offline spectroscopy **workspace** for Obsidian: open, process, analyse and report NMR, IR, Raman, UV-Vis, MS, XRD and cyclic-voltammetry data inside your electronic lab notebook. Works on desktop and mobile. Built to be used alongside [ChemEdit](https://github.com/ruzx/obsidian-chemedit).
 
@@ -80,3 +79,7 @@ If ChemSpec helps your work, please cite it using the DOI above or the [CITATION
 [Open an issue on GitHub](https://github.com/ruzx/chemspec/issues). Thanks to [Cheminfo](https://github.com/cheminfo) and [nmrglue](https://github.com/jjhelmus/nmrglue) for documenting vendor formats.
 
 MIT licence.
+
+
+
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.PENDING.svg)](https://doi.org/10.5281/zenodo.PENDING)
