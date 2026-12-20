@@ -84,7 +84,7 @@ export class ChemSpecSettingTab extends PluginSettingTab {
 
         new Setting(containerEl).setName('Prediction').setHeading();
         const tableInfo = this.plugin.shiftTableInfo();
-        new Setting(containerEl).setName('13C shift table').setDesc(`Optional table built from nmrshiftdb2 data (download it from the ChemSpec releases page). With it, 13C prediction uses matching atom environments; without it, increment rules. ${tableInfo}`)
+        new Setting(containerEl).setName('13C shift table').setDesc(`Optional table built from nmrshiftdb2 data (download chemspec-hose-13c.json.gz from the ChemSpec releases page; put it at this path or in the plugin's own folder). With it, 13C prediction uses matching atom environments; without it, increment rules. ${tableInfo}`)
             .addText((t) => t.setPlaceholder('ChemSpec/chemspec-hose-13c.json.gz').setValue(s.shiftTablePath).onChange((v) => { s.shiftTablePath = v.trim(); save(); }))
             .addButton((b) => b.setButtonText('Load').onClick(async () => { await this.plugin.loadShiftTable(true); this.display(); }));
 

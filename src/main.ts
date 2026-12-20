@@ -204,9 +204,13 @@ export default class ChemSpecPlugin extends Plugin {
 
     /** Load the optional 13C environment table from the vault. */
     async loadShiftTable(notify = false) {
-        const path = normalizePath(this.settings.shiftTablePath || '');
         setHoseTable(null); this.shiftTableName = '';
-        if (!path || !(await this.app.vault.adapter.exists(path))) { if (notify) new Notice(`ChemSpec: no shift table at ${path || '(empty path)'}.`); return; }
+        // the settings path first, then the plugin's own folder
+        const candidates = [this.settings.shiftTablePath, this.manifest.dir ? `${this.manifest.dir}/chemspec-hose-13c.json.gz` : '']
+            .filter((p): p is string => !!p).map((p) => normalizePath(p));
+        let path = '';
+        for (const c of candidates) if (await this.app.vault.adapter.exists(c)) { path = c; break; }
+        if (!path) { if (notify) new Notice(`ChemSpec: no shift table found (${candidates.join(' or ') || 'no path set'}).`); return; }
         try {
             let bytes: Uint8Array = new Uint8Array(await this.app.vault.adapter.readBinary(path));
             if (/\.gz$/i.test(path)) { const out = await inflate(bytes, 'gzip', 256 << 20); if (!out) throw new Error('could not decompress'); bytes = out; }
