@@ -5,11 +5,11 @@ import { ChemSpecSettings, PlotStyle } from './types';
 export const DEFAULT_SETTINGS: ChemSpecSettings & { recentFiles: string[] } = {
     canvasHeight: 460,
     plotStyle: 'auto',
-    lineColor: '#1d4ed8',
-    integralColor: '#16a34a',
-    multipletColor: '#b45309',
-    peakColor: '#be123c',
-    lineWidth: 1.1,
+    lineColor: '#14181f',
+    integralColor: '#2f7d4f',
+    multipletColor: '#1f4e8c',
+    peakColor: '#5b6675',
+    lineWidth: 1,
     numTicks: 10,
     ppmDecimals: 2,
     peakDecimals: 2,
@@ -23,6 +23,7 @@ export const DEFAULT_SETTINGS: ChemSpecSettings & { recentFiles: string[] } = {
     defaultLB: 0.3,
     defaultZF: 2,
     saveFolder: '',
+    nmrDataFolders: '',
     shiftTablePath: 'ChemSpec/chemspec-hose-13c.json.gz',
     hotkeyPan: 'p', hotkeyZoom: 'z', hotkeyIntegrate: 'i', hotkeyMultiplet: 'm', hotkeyPeak: 'k',
     defaultNmrRangeMax: 12.0,
@@ -32,9 +33,12 @@ export const DEFAULT_SETTINGS: ChemSpecSettings & { recentFiles: string[] } = {
     peakSensitivity: 8,
     autoProcess: false, autoWatchFolders: 'NMR', autoOutputFolder: '', autoReprocessFid: false, autoPhase: true, autoBaseline: true, autoReference: true,
     autoFigure: 'svg', autoReport: true, autoLinkExperiment: true, autoAppendToExperiment: false, autoLog: true, autoFiles: false, autoOpenReport: false,
-    autoScanMinutes: 3, autoSeen: [], autoBaselineDone: false, settingsVersion: 3,
+    autoScanMinutes: 3, autoSeen: [], autoBaselineDone: false, settingsVersion: 4,
     recentFiles: [],
 };
+
+/** Colour sets that earlier versions shipped as defaults; replaced on update when never changed by the user. */
+export const OLD_COLORS = [['#1d4ed8', '#16a34a', '#b45309', '#be123c'], ['#ef4444', '#22c55e', '#3b82f6', '#eab308']];
 
 export class ChemSpecSettingTab extends PluginSettingTab {
     constructor(app: App, private plugin: ChemSpecPlugin) { super(app, plugin); }
@@ -75,6 +79,8 @@ export class ChemSpecSettingTab extends PluginSettingTab {
         new Setting(containerEl).setName('Bruker processed data folder').setDesc('Relative to the experiment folder.').addText((t) => t.setValue(s.pdataSubpath).onChange((v) => { s.pdataSubpath = v; save(); }));
         new Setting(containerEl).setName('Process Bruker data from the raw FID').setDesc('Off: use TopSpin’s processed spectrum (1r/1i) when present. On: always Fourier-transform the FID in ChemSpec.')
             .addToggle((t) => t.setValue(s.brukerPreferFid).onChange((v) => { s.brukerPreferFid = v; save(); }));
+        new Setting(containerEl).setName('NMR data folders').setDesc('Where the original Bruker data behind .mnova documents are kept, one folder per line: a vault folder, a disk folder or a network share, for example D:/NMR or //server/share/nmr. ChemSpec only reads there (desktop app). A share named inside a .mnova document is opened only if it is listed here.')
+            .addTextArea((t) => { t.setPlaceholder('D:/NMR').setValue(s.nmrDataFolders).onChange((v) => { s.nmrDataFolders = v; save(); }); t.inputEl.rows = 3; });
         new Setting(containerEl).setName('Default line broadening (Hz)').addText((t) => t.setValue(String(s.defaultLB)).onChange((v) => { s.defaultLB = num(v, 0.3); save(); }));
         new Setting(containerEl).setName('Default zero filling').addDropdown((d) => d.addOptions({ '1': 'None', '2': '×2', '4': '×4', '8': '×8' }).setValue(String(s.defaultZF)).onChange((v) => { s.defaultZF = parseInt(v); save(); }));
         new Setting(containerEl).setName('Auto peak picking sensitivity').setDesc('Threshold in multiples of the noise level (lower = more peaks).')
@@ -107,7 +113,7 @@ export class ChemSpecSettingTab extends PluginSettingTab {
         at('Auto phase (FID data)', '', 'autoPhase');
         at('Baseline correction', 'Polynomial (order 3).', 'autoBaseline');
         at('Reference to solvent', 'Uses the solvent from the acquisition parameters.', 'autoReference');
-        at('Link experiment note', 'Finds the note named after the sample code (folder “RS-235-…” → note “RS-235”), takes the product structure from its ```eln / ```smiles block and checks the spectrum against it.', 'autoLinkExperiment');
+        at('Link experiment note', 'Finds the note named after the sample code (folder “EXP-012-…” → note “EXP-012”), takes the product structure from its ```eln / ```smiles block and checks the spectrum against it.', 'autoLinkExperiment');
         at('Append result to the experiment note', 'Adds the report line and figure at the end of that note.', 'autoAppendToExperiment');
         at('NMR log', 'Keeps a table of all processed spectra in “NMR log.md”.', 'autoLog');
         at('Also process JCAMP / Mnova / NMReDATA files', 'Not only spectrometer folders.', 'autoFiles');

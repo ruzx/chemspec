@@ -94,20 +94,27 @@ export class AutoWatcher {
     async processOne(path: string, force: boolean, fromWatcher = false): Promise<boolean> {
         const p = this.plugin;
         try {
-            const doc = await p.loadDoc(path);
-            const ds = doc.originPath || path;
-            if (!force && this.isSeen(ds)) return false;
-            await this.markSeen(ds);
-            const notice = new Notice(`ChemSpec: processing ${baseName(dirName(ds) || ds)}/${baseName(ds)}…`, 0);
-            const res = await autoProcess(p.app, p.settings, doc, this.options(), {
-                text: async (f, t) => { await this.ensureDir(dirName(f)); await p.app.vault.adapter.write(f, t); },
-                bin: async (f, b) => { await this.ensureDir(dirName(f)); await p.app.vault.adapter.writeBinary(f, b); },
-            });
-            notice.hide();
-            const n = new Notice(`✓ ChemSpec: ${baseName(dirName(ds) || ds)} ${doc.spec.nucleus || ''} — ${res.summary}${res.experiment ? ` · linked to ${res.experiment}` : ''}${res.warnings.length ? ' · ⚠ ' + res.warnings.length + ' warning(s)' : ''}\nClick to open the report.`, 12000);
-            const el = (n as unknown as { noticeEl?: HTMLElement }).noticeEl;
-            if (el && res.reportPath) { el.addClass('cs-clickable'); el.addEventListener('click', () => void p.app.workspace.openLinkText(res.reportPath!, '', true)); }
-            if (fromWatcher && p.settings.autoOpenReport && res.reportPath) await p.app.workspace.openLinkText(res.reportPath, '', 'tab');
+            const docs = await p.loadDocs(path); let done = 0;
+            for (const doc of docs) {
+                const ds = doc.originPath || path;
+                if (!force && this.isSeen(ds)) continue;
+                await this.markSeen(ds);
+                if (doc.spec.kind === 'NMR' && doc.spec.stick) continue;   // peak list without a trace
+                done++;
+                const label = /^\d+$/.test(baseName(ds)) ? `${baseName(dirName(ds) || ds)}/${baseName(ds)}` : baseName(ds);
+                const notice = new Notice(`ChemSpec: processing ${label}…`, 0);
+                const res = await autoProcess(p.app, p.settings, doc, this.options(), {
+                    text: async (f, t) => { await this.ensureDir(dirName(f)); await p.app.vault.adapter.write(f, t); },
+                    bin: async (f, b) => { await this.ensureDir(dirName(f)); await p.app.vault.adapter.writeBinary(f, b); },
+                }).finally(() => notice.hide());
+                const n = new Notice(`✓ ChemSpec: ${label} ${doc.spec.nucleus || ''} — ${res.summary}${res.experiment ? ` · linked to ${res.experiment}` : ''}${res.warnings.length ? ' · ⚠ ' + res.warnings.length + ' warning(s)' : ''}\nClick to open the report.`, 12000);
+                const el = (n as unknown as { noticeEl?: HTMLElement }).noticeEl;
+                if (el && res.reportPath) { el.addClass('cs-clickable'); el.addEventListener('click', () => void p.app.workspace.openLinkText(res.reportPath!, '', true)); }
+                if (fromWatcher && p.settings.autoOpenReport && res.reportPath) await p.app.workspace.openLinkText(res.reportPath, '', 'tab');
+            }
+            // remember the file itself too, so that rescans skip it
+            if (docs.length > 1) await this.markSeen(path);
+            if (!done) return false;
             return true;
         } catch (e) {
             new Notice(`ChemSpec auto-processing failed for ${path}: ${e instanceof Error ? e.message : String(e)}`, 10000);

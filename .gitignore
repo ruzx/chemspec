@@ -140,3 +140,13 @@ dist
 *.patched
 txt/
 txt1/
+
+# Own spectra and plugin settings stay on this computer
+/data.json
+*.jdx
+*.dx
+*.mnova
+*.nmr
+*.fid
+/NMR/
+/NMRproc/

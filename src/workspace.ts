@@ -3,10 +3,11 @@
 // ─────────────────────────────────────────────────────────────
 import { ItemView, Menu, Notice, Platform, Scope, ViewStateResult, WorkspaceLeaf, setIcon } from 'obsidian';
 import type ChemSpecPlugin from './main';
-import { KIND_LABEL, SOLVENTS, SpecDoc } from './types';
+import { KIND_LABEL, nmrLabel, SOLVENTS, SpecDoc } from './types';
 import { Tool, TOOL_INFO, Viewer, CursorInfo } from './viewer';
 import { OVERLAY_COLORS, isNMR } from './scene';
-import { integralValues, nmrReport, peakReport, peaksCSV, toCSV, toJcamp } from './docio';
+import { integralValues, nmrReport, peakReport, peaksCSV, splitPage, toCSV, toJcamp } from './docio';
+import { signalHint } from './reference';
 import { parseFormula } from './chem/mol';
 const parseFormulaSafe = (f: string) => parseFormula(f);
 import { HelpModal, OpenSpectrumModal, StructureFileModal } from './modals';
@@ -22,9 +23,9 @@ import { valueAt } from './processing';
 
 export const VIEW_TYPE_WORKSPACE = 'chemspec-standalone-view';
 
-type RightTab = 'info' | 'proc' | 'peaks' | 'integrals' | 'multiplets' | 'structure';
+type RightTab = 'proc' | 'signals' | 'structure' | 'info';
 interface WsState { files?: string[]; active?: string; }
-interface Btn { icon: string; title: string; label?: string; run: () => void; on?: () => boolean; enabled?: () => boolean; }
+interface Btn { icon: string; title: string; label?: string; cls?: string; run: (e: HTMLElement) => void; on?: () => boolean; enabled?: () => boolean; }
 
 export function download(name: string, data: BlobPart, type: string) {
     const url = URL.createObjectURL(new Blob([data], { type }));
@@ -39,13 +40,17 @@ export class WorkspaceView extends ItemView {
     active: SpecDoc | null = null;
     overlay = new Set<string>();
     viewer!: Viewer;
-    private rightTab: RightTab = 'proc';
+    private rightTab: RightTab = 'signals';
+    private closed = new Set<string>(['Peaks', 'Integrals', 'Peak shape and transform']);
     private showLeft = !Platform.isMobile;
     private showRight = !Platform.isMobile;
+    private narrow = false;
+    private sizer: ResizeObserver | null = null;
     private root!: HTMLElement;
     private toolbar!: HTMLElement;
     private left!: HTMLElement;
     private docList!: HTMLElement;
+    private stackBtn!: HTMLElement;
     private right!: HTMLElement;
     private rightBody!: HTMLElement;
     private center!: HTMLElement;
@@ -74,7 +79,13 @@ export class WorkspaceView extends ItemView {
     }
 
     private async restore(s: WsState) {
-        for (const f of s.files || []) await this.openPath(f, false, true);
+        // read a file with several spectra once, then keep the ones that were open
+        const want = new Map<string, Set<string>>();
+        for (const f of s.files || []) { const k = splitPage(f).file; if (!want.has(k)) want.set(k, new Set()); want.get(k)?.add(f); }
+        for (const [file, set] of want) {
+            const docs = await this.plugin.loadDocs(set.size > 1 ? file : [...set][0]).catch(() => [] as SpecDoc[]);
+            for (const d of docs) if (docs.length === 1 || set.has(d.spec.source)) this.addDoc(d);
+        }
         const act = this.docs.find((d) => d.spec.source === s.active); if (act) this.activate(act);
     }
 
@@ -83,17 +94,17 @@ export class WorkspaceView extends ItemView {
         const host = this.containerEl.children[1] as HTMLElement;
         host.empty(); host.addClass('cs-host');
         this.root = host.createDiv({ cls: 'cs-app' });
-        this.buildMenuBar(this.root.createDiv({ cls: 'cs-menubar' }));
         this.toolbar = this.root.createDiv({ cls: 'cs-toolbar' });
         const body = this.root.createDiv({ cls: 'cs-body' });
         this.left = body.createDiv({ cls: 'cs-side cs-left' });
         const lh = this.left.createDiv({ cls: 'cs-side-head' });
-        lh.createSpan({ text: 'Documents' });
+        lh.createSpan({ text: 'Spectra' });
+        lh.createDiv({ cls: 'cs-menu-spacer' });
+        this.stackBtn = lh.createDiv({ cls: 'cs-icon-btn', attr: { 'aria-label': 'Show all together' } }); setIcon(this.stackBtn, 'layers');
+        this.stackBtn.onclick = () => this.toggleAll();
         const add = lh.createDiv({ cls: 'cs-icon-btn', attr: { 'aria-label': 'Open spectrum' } }); setIcon(add, 'plus');
         add.onclick = () => this.openFromVault();
         this.docList = this.left.createDiv({ cls: 'cs-doclist' });
-        const hint = this.left.createDiv({ cls: 'cs-drop-hint' });
-        hint.setText('Drop files or Bruker folders here. Drop onto the plot to overlay.');
 
         this.center = body.createDiv({ cls: 'cs-center' });
         this.docBar = this.center.createDiv({ cls: 'cs-docbar' });
@@ -105,17 +116,17 @@ export class WorkspaceView extends ItemView {
             onCursor: (i) => this.onCursor(i),
             editStructure: () => void this.drawStructure(),
             onAssign: () => { this.rightTab = 'structure'; this.refresh(); },
-            extraMenu: (m) => this.reportItems(m),
+            extraMenu: (m) => { m.addSeparator(); this.reportItems(m); },
         });
         this.empty = plotWrap.createDiv({ cls: 'cs-welcome' });
         this.buildWelcome();
 
         this.right = body.createDiv({ cls: 'cs-side cs-right' });
         const tabs = this.right.createDiv({ cls: 'cs-tabs' });
-        const defs: [RightTab, string, string][] = [['proc', 'sliders', 'Processing'], ['peaks', 'mountain', 'Peaks'], ['integrals', 'sigma', 'Integrals'], ['multiplets', 'brackets', 'Multiplets'], ['structure', 'hexagon', 'Structure'], ['info', 'info', 'Parameters']];
-        for (const [id, icon, label] of defs) {
+        const defs: [RightTab, string][] = [['signals', 'Signals'], ['proc', 'Process'], ['structure', 'Structure'], ['info', 'Info']];
+        for (const [id, label] of defs) {
             const t = tabs.createDiv({ cls: 'cs-tab', attr: { 'aria-label': label, 'data-tab': id } });
-            setIcon(t.createSpan(), icon); t.createSpan({ cls: 'cs-tab-label', text: label });
+            t.createSpan({ cls: 'cs-tab-label', text: label });
             t.onclick = () => { this.rightTab = id; this.renderRight(); };
         }
         this.rightBody = this.right.createDiv({ cls: 'cs-panel' });
@@ -134,81 +145,78 @@ export class WorkspaceView extends ItemView {
         this.scope = new Scope(this.app.scope);
         this.scope.register(['Mod'], 's', (e) => { e.preventDefault(); void this.save(); return false; });
         this.scope.register(['Mod'], 'o', (e) => { e.preventDefault(); this.openFromVault(); return false; });
+        // in a narrow pane the side panels lie over the plot, so they start closed
+        this.sizer = new ResizeObserver(() => {
+            const w = this.root.clientWidth; if (!w || (w < 860) === this.narrow) return;
+            this.narrow = w < 860; this.root.toggleClass('is-narrow', this.narrow);
+            this.showLeft = this.showRight = !this.narrow; this.refresh();
+        });
+        this.sizer.observe(this.root);
         this.refresh();
         if (this.pendingState) { const s = this.pendingState; this.pendingState = null; await this.restore(s); }
     }
 
-    async onClose() { this.viewer?.destroy(); }
+    async onClose() { this.sizer?.disconnect(); this.viewer?.destroy(); }
 
     private buildWelcome() {
         const w = this.empty; w.empty();
         const card = w.createDiv({ cls: 'cs-welcome-card' });
-        const logo = card.createDiv({ cls: 'cs-logo' }); setIcon(logo, 'activity');
-        card.createEl('h2', { text: 'ChemSpec' });
-        card.createDiv({ cls: 'cs-muted', text: 'Spectroscopy processing & analysis in your vault' });
+        card.createEl('h2', { text: 'Open a spectrum' });
+        card.createDiv({ cls: 'cs-muted', text: 'Drop a file or a Bruker folder here, or choose one.' });
         const row = card.createDiv({ cls: 'cs-welcome-actions' });
         const b = (icon: string, text: string, fn: () => void, cta = false) => { const e = row.createEl('button', { cls: cta ? 'mod-cta' : '' }); setIcon(e.createSpan(), icon); e.createSpan({ text }); e.onclick = fn; };
-        b('folder-open', 'Open from vault…', () => this.openFromVault(), true);
-        b('upload', 'Open file from computer…', () => this.openFromComputer(false));
-        if (!Platform.isMobile) b('folder-input', 'Open Bruker/Varian folder…', () => this.openFromComputer(true));
-        const fmts = card.createDiv({ cls: 'cs-formats' });
-        const list: [string, string][] = [['NMR', 'Bruker fid · 1r/1i · Varian/Agilent · JCAMP-DX · ChemSpec .nmr'], ['IR / Raman', 'JCAMP-DX · Galactic SPC · CSV/TXT'], ['UV-Vis · XRD · MS', 'JCAMP-DX · SPC · CSV/TSV/XY/DAT'], ['Electrochemistry', 'CV exports (CHI, Metrohm Nova, generic CSV)']];
-        for (const [k, v] of list) { const r = fmts.createDiv(); r.createSpan({ cls: 'cs-badge', text: k }); r.createSpan({ text: v }); }
-        const rec = this.plugin.settings.recentFiles.filter((p) => !!this.app.vault.getAbstractFileByPath(p));
+        b('folder-open', 'From vault', () => this.openFromVault(), true);
+        b('upload', 'File from computer', () => this.openFromComputer(false));
+        if (!Platform.isMobile) b('folder-input', 'Bruker or Varian folder', () => this.openFromComputer(true));
+        const rec = this.plugin.settings.recentFiles.filter((p) => !!this.app.vault.getAbstractFileByPath(splitPage(p).file));
         if (rec.length) {
             card.createDiv({ cls: 'cs-recent-head', text: 'Recent' });
             const ul = card.createDiv({ cls: 'cs-recent' });
-            for (const p of rec.slice(0, 8)) { const it = ul.createDiv({ cls: 'cs-recent-item' }); setIcon(it.createSpan(), 'file'); it.createSpan({ text: p }); it.onclick = () => void this.openPath(p); }
+            for (const p of rec.slice(0, 6)) { const it = ul.createDiv({ cls: 'cs-recent-item' }); setIcon(it.createSpan(), 'file'); it.createSpan({ text: p }); it.onclick = () => void this.openPath(p); }
         }
+        card.createDiv({ cls: 'cs-muted cs-small cs-formats', text: 'NMR: Bruker, Varian, JCAMP-DX, .mnova (view), NMReDATA · IR, Raman, UV-Vis, MS, XRD: JCAMP-DX, SPC, CSV · HPLC, GC, CV: CSV and text' });
     }
 
-    // ── menu bar ───────────────────────────────────────
-    private buildMenuBar(bar: HTMLElement) {
-        const menus: [string, (m: Menu) => void][] = [
-            ['File', (m) => this.fileMenu(m)], ['Edit', (m) => this.editMenu(m)], ['View', (m) => this.viewMenu(m)],
-            ['Processing', (m) => this.procMenu(m)], ['Analysis', (m) => this.analysisMenu(m)], ['Structure', (m) => this.structureMenu(m)], ['Report', (m) => this.reportItems(m)], ['Help', (m) => this.helpMenu(m)],
+    // ── menus ──────────────────────────────────────────
+    private popup(at: HTMLElement, fill: (m: Menu) => void) {
+        const m = new Menu(); fill(m); const r = at.getBoundingClientRect(); m.showAtPosition({ x: r.left, y: r.bottom + 2 });
+    }
+
+    /** Everything that is not needed every time, grouped. */
+    private moreMenu(at: HTMLElement) {
+        const groups: [string, string, (m: Menu) => void][] = [
+            ['View…', 'eye', (m) => this.viewMenu(m)], ['Processing…', 'sliders-horizontal', (m) => this.procMenu(m)], ['Peaks and signals…', 'mountain', (m) => this.analysisMenu(m)],
+            ['Structure and prediction…', 'hexagon', (m) => this.structureMenu(m)], ['Clear…', 'eraser', (m) => this.editMenu(m)],
         ];
-        for (const [name, fill] of menus) {
-            const it = bar.createDiv({ cls: 'cs-menu-item', text: name });
-            it.onclick = () => { const m = new Menu(); fill(m); const r = it.getBoundingClientRect(); m.showAtPosition({ x: r.left, y: r.bottom }); };
-        }
-        bar.createDiv({ cls: 'cs-menu-spacer' });
-        const tl = bar.createDiv({ cls: 'cs-icon-btn', attr: { 'aria-label': 'Toggle documents panel' } }); setIcon(tl, 'panel-left');
-        tl.onclick = () => { this.showLeft = !this.showLeft; this.refresh(); };
-        const tr = bar.createDiv({ cls: 'cs-icon-btn', attr: { 'aria-label': 'Toggle analysis panel' } }); setIcon(tr, 'panel-right');
-        tr.onclick = () => { this.showRight = !this.showRight; this.refresh(); };
+        this.popup(at, (m) => {
+            for (const [title, icon, fill] of groups) m.addItem((i) => i.setTitle(title).setIcon(icon).setDisabled(!this.has() && icon !== 'hexagon').onClick(() => window.setTimeout(() => this.popup(at, fill), 0)));
+            m.addSeparator();
+            this.fileMenu(m); m.addSeparator(); this.helpMenu(m);
+        });
     }
 
     private has() { return !!this.active; }
     private nmr() { return !!this.active && isNMR(this.active); }
 
     private fileMenu(m: Menu) {
-        m.addItem((i) => i.setTitle('Open from vault…').setIcon('folder-open').onClick(() => this.openFromVault()));
-        m.addItem((i) => i.setTitle('Open file from computer…').setIcon('upload').onClick(() => this.openFromComputer(false)));
-        if (!Platform.isMobile) m.addItem((i) => i.setTitle('Open dataset folder from computer…').setIcon('folder-input').onClick(() => this.openFromComputer(true)));
-        m.addItem((i) => i.setTitle('New predicted spectrum from structure…').setIcon('sparkles').onClick(() => void this.newPredicted()));
-        m.addSeparator();
-        m.addItem((i) => i.setTitle('Save processed spectrum (.nmr)').setIcon('save').setDisabled(!this.nmr()).onClick(() => void this.save()));
+        m.addItem((i) => i.setTitle('Save (.nmr)   Ctrl+S').setIcon('save').setDisabled(!this.nmr()).onClick(() => void this.save()));
         m.addItem((i) => i.setTitle('Save as…').setIcon('save').setDisabled(!this.nmr()).onClick(() => void this.save(true)));
         m.addItem((i) => i.setTitle('Auto-process & write report').setIcon('wand-2').setDisabled(!this.active?.originPath).onClick(() => { const p = this.active?.originPath; if (p) void this.plugin.watcher.processOne(p, true); }));
-        m.addSeparator();
-        m.addItem((i) => i.setTitle('Export figure as SVG').setIcon('image').setDisabled(!this.has()).onClick(() => this.exportSVG()));
-        m.addItem((i) => i.setTitle('Export figure as PNG (300 dpi)').setIcon('image').setDisabled(!this.has()).onClick(() => void this.exportPNG()));
-        m.addItem((i) => i.setTitle('Export figure into vault (SVG)').setIcon('image-plus').setDisabled(!this.has()).onClick(() => void this.exportSVGToVault()));
-        m.addItem((i) => i.setTitle('Export data as CSV').setIcon('table').setDisabled(!this.has()).onClick(() => this.active && download(safeName(this.active.spec.title) + '.csv', toCSV(this.active), 'text/csv')));
-        m.addItem((i) => i.setTitle('Export data as JCAMP-DX').setIcon('file-code').setDisabled(!this.has()).onClick(() => this.active && download(safeName(this.active.spec.title) + '.jdx', toJcamp(this.active), 'chemical/x-jcamp-dx')));
-        m.addItem((i) => i.setTitle('Export peak list as CSV').setIcon('list').setDisabled(!this.active?.ann.peaks.length).onClick(() => this.active && download(safeName(this.active.spec.title) + '_peaks.csv', peaksCSV(this.active), 'text/csv')));
         m.addSeparator();
         m.addItem((i) => i.setTitle('Copy embed code').setIcon('code').setDisabled(!this.active?.spec.source).onClick(() => this.copyEmbed()));
         m.addItem((i) => i.setTitle('Close document').setIcon('x').setDisabled(!this.has()).onClick(() => this.active && this.closeDoc(this.active)));
         m.addItem((i) => i.setTitle('Close all').setIcon('x-circle').setDisabled(!this.docs.length).onClick(() => { [...this.docs].forEach((d) => this.closeDoc(d, true)); this.refresh(); }));
     }
 
+    private openMenu(m: Menu) {
+        m.addItem((i) => i.setTitle('From vault…   Ctrl+O').setIcon('folder-open').onClick(() => this.openFromVault()));
+        m.addItem((i) => i.setTitle('File from computer…').setIcon('upload').onClick(() => this.openFromComputer(false)));
+        if (!Platform.isMobile) m.addItem((i) => i.setTitle('Bruker or Varian folder from computer…').setIcon('folder-input').onClick(() => this.openFromComputer(true)));
+        m.addItem((i) => i.setTitle('Predicted spectrum of a structure…').setIcon('sparkles').onClick(() => void this.newPredicted()));
+    }
+
     private editMenu(m: Menu) {
         const v = this.viewer;
-        m.addItem((i) => i.setTitle('Undo').setIcon('undo-2').setDisabled(!v.canUndo).onClick(() => v.undo()));
-        m.addItem((i) => i.setTitle('Redo').setIcon('redo-2').setDisabled(!v.canRedo).onClick(() => v.redo()));
-        m.addSeparator();
         m.addItem((i) => i.setTitle('Clear peaks').setIcon('trash-2').setDisabled(!this.has()).onClick(() => v.clear('peaks')));
         m.addItem((i) => i.setTitle('Clear integrals').setIcon('trash-2').setDisabled(!this.nmr()).onClick(() => v.clear('integrals')));
         m.addItem((i) => i.setTitle('Clear multiplets').setIcon('trash-2').setDisabled(!this.nmr()).onClick(() => v.clear('multiplets')));
@@ -276,7 +284,6 @@ export class WorkspaceView extends ItemView {
 
     reportItems(m: Menu) {
         const d = this.active ?? this.viewer.doc; if (!d) return;
-        m.addSeparator();
         if (isNMR(d)) m.addItem((i) => i.setTitle('Copy multiplet report (ACS style)').setIcon('clipboard-copy').setDisabled(!d.ann.multiplets.length).onClick(() => { void navigator.clipboard.writeText(nmrReport(d)); new Notice('NMR report copied'); }));
         m.addItem((i) => i.setTitle('Copy peak list').setIcon('clipboard-copy').setDisabled(!d.ann.peaks.length).onClick(() => { void navigator.clipboard.writeText(peakReport(d, this.plugin.settings.peakDecimals)); new Notice('Peak list copied'); }));
         if (isNMR(d) && d.ann.integrals.length) m.addItem((i) => i.setTitle('Copy integral table').setIcon('clipboard-copy').onClick(() => {
@@ -295,54 +302,42 @@ export class WorkspaceView extends ItemView {
         const tb = this.toolbar; tb.empty(); this.btnRefresh = [];
         const v = this.viewer;
         const tool = (t: Tool): Btn => ({ icon: TOOL_INFO[t].icon, title: TOOL_INFO[t].label, run: () => this.setTool(t), on: () => v.tool === t, enabled: () => this.has() && (isNMR(v.doc) || (t === 'integrate' && v.doc.spec.kind === 'CHROM') || !['phase', 'reference', 'integrate', 'multiplet'].includes(t)) });
-        const groups: Btn[][] = [
-            [{ icon: 'folder-open', title: 'Open from vault (Ctrl+O)', run: () => this.openFromVault() },
-             { icon: 'upload', title: 'Open file from computer', run: () => this.openFromComputer(false) },
-             { icon: 'save', title: 'Save (Ctrl+S)', run: () => void this.save(), enabled: () => this.nmr() },
-             { icon: 'image', title: 'Export figure…', run: () => this.exportMenu(), enabled: () => this.has() }],
+        const groups: (Btn[] | 'space')[] = [
+            [{ icon: 'panel-left', title: 'Show or hide the list of spectra', run: () => { this.showLeft = !this.showLeft; if (this.narrow && this.showLeft) this.showRight = false; }, on: () => this.showLeft },
+             { icon: 'folder-open', label: 'Open', title: 'Open a spectrum', run: (e) => this.popup(e, (m) => this.openMenu(m)) }],
+            [tool('zoom'), tool('pan'), tool('peak'), tool('integrate'), tool('multiplet')],
+            [{ icon: 'wand-2', label: 'Analyse', cls: 'is-cta', title: 'Phase (raw data), reference, find signals and count protons', run: () => { v.analyze(); this.rightTab = 'signals'; }, enabled: () => this.has() }],
+            'space',
             [{ icon: 'undo-2', title: 'Undo (Ctrl+Z)', run: () => v.undo(), enabled: () => v.canUndo },
-             { icon: 'redo-2', title: 'Redo (Ctrl+Y)', run: () => v.redo(), enabled: () => v.canRedo }],
-            [tool('zoom'), tool('pan'), tool('cursor'),
-             { icon: 'maximize-2', title: 'Full spectrum (F)', run: () => v.fullView(), enabled: () => this.has() },
-             { icon: 'undo', title: 'Previous zoom (Backspace)', run: () => v.prevZoom(), enabled: () => this.has() },
-             { icon: 'chevrons-up', title: 'Increase vertical scale (+)', run: () => v.zoomY(0.8), enabled: () => this.has() },
-             { icon: 'chevrons-down', title: 'Decrease vertical scale (−)', run: () => v.zoomY(1.25), enabled: () => this.has() },
-             { icon: 'move-vertical', title: 'Fit height to view', run: () => v.fitY(), enabled: () => this.has() }],
-            [tool('peak'), tool('integrate'), tool('multiplet')],
-            [{ icon: 'wand-2', label: 'Peaks', title: 'Automatic peak picking in the visible region', run: () => v.autoPeaks(), enabled: () => this.has() },
-             { icon: 'wand-2', label: 'Multiplets', title: 'Automatic multiplet analysis', run: () => v.autoMultiplets(), enabled: () => this.nmr() }],
-            [tool('phase'),
-             { icon: 'wand-2', label: 'Phase', title: 'Automatic phase correction', run: () => v.autoPhase(), enabled: () => this.nmr() },
-             { icon: 'activity', label: 'Baseline', title: 'Polynomial baseline correction', run: () => v.setProc({ baseline: v.doc.proc.baseline ? 0 : 3 }), on: () => !!this.active?.proc.baseline, enabled: () => this.nmr() },
-             { icon: 'target', label: 'Ref', title: 'Reference to the solvent signal', run: () => v.referenceSolvent(), enabled: () => this.nmr() },
-             tool('reference')],
-            [{ icon: 'hexagon', title: 'Structure: paste, draw (ChemEdit), load', run: () => { const m = new Menu(); this.structureMenu(m); const r = tb.getBoundingClientRect(); m.showAtPosition({ x: r.left + r.width * 0.6, y: r.bottom }); } },
-             { icon: 'sparkles', label: 'Predict', title: 'Overlay the predicted spectrum of the structure', run: () => v.togglePrediction(), on: () => !!v.predOverlay, enabled: () => !!this.active?.structure },
-             { icon: 'link', label: 'Assign', title: 'Automatic assignment of signals to atoms', run: () => v.runAssign(), enabled: () => !!this.active?.structure }],
-            [{ icon: 'layers', title: 'Overlays: stacked / superimposed', run: () => { v.flags.stack = v.flags.stack === 'stack' ? 'overlay' : 'stack'; v.requestDraw(); this.refresh(); }, on: () => v.flags.stack === 'stack', enabled: () => this.overlay.size > 0 },
-             { icon: 'tag', title: 'Show peak labels', run: () => { v.flags.peakLabels = !v.flags.peakLabels; v.requestDraw(); this.refresh(); }, on: () => v.flags.peakLabels },
-             { icon: 'file-text', title: 'Copy report', run: () => { const m = new Menu(); this.reportItems(m); const r = tb.getBoundingClientRect(); m.showAtPosition({ x: r.right - 220, y: r.bottom }); }, enabled: () => this.has() }],
+             { icon: 'redo-2', title: 'Redo (Ctrl+Y)', run: () => v.redo(), enabled: () => v.canRedo },
+             { icon: 'maximize-2', title: 'Default view (H)', run: () => v.resetView(), enabled: () => this.has() }],
+            [{ icon: 'share', label: 'Export', title: 'Figure, report or data', run: (e) => this.exportMenu(e), enabled: () => this.has() },
+             { icon: 'more-horizontal', title: 'More', run: (e) => this.moreMenu(e) },
+             { icon: 'panel-right', title: 'Show or hide the side panel', run: () => { this.showRight = !this.showRight; if (this.narrow && this.showRight) this.showLeft = false; }, on: () => this.showRight }],
         ];
         for (const g of groups) {
+            if (g === 'space') { tb.createDiv({ cls: 'cs-menu-spacer' }); continue; }
             const ge = tb.createDiv({ cls: 'cs-tb-group' });
             for (const b of g) {
-                const e = ge.createDiv({ cls: 'cs-tb-btn' + (b.label ? ' has-label' : ''), attr: { 'aria-label': b.title } });
+                const e = ge.createDiv({ cls: 'cs-tb-btn' + (b.label ? ' has-label' : '') + (b.cls ? ' ' + b.cls : ''), attr: { 'aria-label': b.title } });
                 setIcon(e.createSpan({ cls: 'cs-tb-icon' }), b.icon);
                 if (b.label) e.createSpan({ cls: 'cs-tb-label', text: b.label });
-                e.onclick = () => { if (!e.hasClass('is-disabled')) { b.run(); this.refresh(); } };
+                e.onclick = () => { if (!e.hasClass('is-disabled')) { b.run(e); this.refresh(); } };
                 this.btnRefresh.push(() => { e.toggleClass('is-active', !!b.on?.()); e.toggleClass('is-disabled', b.enabled ? !b.enabled() : false); });
             }
         }
     }
 
-    private exportMenu() {
+    private exportMenu(at: HTMLElement) {
         const m = new Menu();
-        m.addItem((i) => i.setTitle('SVG (vector, for publications)').setIcon('image').onClick(() => this.exportSVG()));
-        m.addItem((i) => i.setTitle('PNG (300 dpi)').setIcon('image').onClick(() => void this.exportPNG()));
-        m.addItem((i) => i.setTitle('SVG into vault (next to data)').setIcon('image-plus').onClick(() => void this.exportSVGToVault()));
+        this.reportItems(m); m.addSeparator();
+        m.addItem((i) => i.setTitle('Figure as SVG (vector)').setIcon('image').onClick(() => this.exportSVG()));
+        m.addItem((i) => i.setTitle('Figure as PNG (300 dpi)').setIcon('image').onClick(() => void this.exportPNG()));
+        m.addItem((i) => i.setTitle('Figure into the vault').setIcon('image-plus').onClick(() => void this.exportSVGToVault()));
         m.addItem((i) => i.setTitle('Data as CSV').setIcon('table').onClick(() => this.active && download(safeName(this.active.spec.title) + '.csv', toCSV(this.active), 'text/csv')));
         m.addItem((i) => i.setTitle('Data as JCAMP-DX').setIcon('file-code').onClick(() => this.active && download(safeName(this.active.spec.title) + '.jdx', toJcamp(this.active), 'chemical/x-jcamp-dx')));
-        const r = this.toolbar.getBoundingClientRect(); m.showAtPosition({ x: r.left + 90, y: r.bottom });
+        m.addItem((i) => i.setTitle('Peak list as CSV').setIcon('list').setDisabled(!this.active?.ann.peaks.length).onClick(() => this.active && download(safeName(this.active.spec.title) + '_peaks.csv', peaksCSV(this.active), 'text/csv')));
+        const r = at.getBoundingClientRect(); m.showAtPosition({ x: r.left, y: r.bottom + 2 });
     }
 
     private setTool(t: Tool) { this.viewer.setTool(t); this.refresh(); }
@@ -369,32 +364,59 @@ export class WorkspaceView extends ItemView {
 
     async openLocal(src: LocalSource, path: string, asOverlay = false) {
         try {
-            const doc = await this.plugin.loadDoc(path, src);
-            doc.spec.source = 'local:' + path;
-            this.addDoc(doc, asOverlay);
+            const docs = await this.plugin.loadDocs(path, src);
+            for (const d of docs) d.spec.source = 'local:' + (docs.length > 1 ? d.spec.source : path);
+            this.addDocs(docs, asOverlay);
         } catch (e) { new Notice('ChemSpec: ' + (e instanceof Error ? e.message : String(e))); }
     }
 
     async openPath(path: string, asOverlay = false, quiet = false): Promise<SpecDoc | null> {
-        const existing = this.docs.find((d) => d.spec.source === path || d.originPath === path);
+        const existing = this.docs.find((d) => d.spec.source === path || d.originPath === path || splitPage(d.spec.source).file === path);
         if (existing && !asOverlay) { this.activate(existing); return existing; }
         try {
-            const doc = await this.plugin.loadDoc(path);
+            const docs = await this.plugin.loadDocs(path);
             this.plugin.addRecent(path);
-            this.addDoc(doc, asOverlay);
-            return doc;
-        } catch (e) { if (!quiet) new Notice('ChemSpec: ' + (e instanceof Error ? e.message : String(e))); return null; }
+            this.addDocs(docs, asOverlay);
+            return docs[0];
+        } catch (e) { if (!quiet) new Notice('ChemSpec: ' + (e instanceof Error ? e.message : String(e)), 10000); return null; }
     }
 
-    addDoc(doc: SpecDoc, asOverlay = false) {
-        doc.color = OVERLAY_COLORS[this.docs.length % OVERLAY_COLORS.length];
+    /** Spectra of one file: the first becomes active, others of the same kind are shown with it. */
+    private addDocs(docs: SpecDoc[], asOverlay: boolean) {
+        docs.forEach((d, i) => {
+            if (i === 0 || asOverlay) { this.addDoc(d, asOverlay, docs.length > 1); return; }
+            d.color = OVERLAY_COLORS[(this.docs.length + OVERLAY_COLORS.length - 1) % OVERLAY_COLORS.length]; this.docs.push(d);
+            if (this.comparable(docs[0], d) && docs.length <= 8) this.overlay.add(d.id);
+        });
+        if (docs.length > 1) {
+            this.syncOverlays(); this.refresh();
+            const bare = docs.filter((d) => d.spec.stick && isNMR(d)).length;
+            new Notice(`${docs.length} spectra opened` + (bare ? `. For ${bare} of them the raw data were not found, so only the peak list is shown. Set “NMR data folders” in the settings.` : ''), bare ? 12000 : 4000);
+        } else if (docs[0].spec.stick && isNMR(docs[0])) new Notice('The raw data were not found, so only the peak list is shown. Set “NMR data folders” in the settings.', 12000);
+        this.app.workspace.requestSaveLayout();
+    }
+
+    private comparable(a: SpecDoc, b: SpecDoc) { return a.spec.kind === b.spec.kind && a.spec.nucleus === b.spec.nucleus; }
+
+    /** Show every comparable spectrum with the active one, or only the active one. */
+    private toggleAll() {
+        const act = this.active; if (!act) return;
+        if (this.overlay.size) this.overlay.clear();
+        else for (const d of this.docs) if (d !== act && this.comparable(act, d)) this.overlay.add(d.id);
+        this.syncOverlays(); this.refresh();
+    }
+
+    addDoc(doc: SpecDoc, asOverlay = false, quiet = false) {
+        doc.color = OVERLAY_COLORS[(this.docs.length + OVERLAY_COLORS.length - 1) % OVERLAY_COLORS.length];
         this.docs.push(doc);
-        if (asOverlay && this.active) { this.overlay.add(doc.id); this.syncOverlays(); new Notice(`Overlaid: ${doc.spec.title}`); this.refresh(); }
+        if (asOverlay && this.active) { this.overlay.add(doc.id); this.syncOverlays(); if (!quiet) new Notice(`Overlaid: ${doc.spec.title}`); this.refresh(); }
         else this.activate(doc);
     }
 
     activate(doc: SpecDoc) {
         if (this.active) this.active.view = { ...this.viewer.view };
+        // switching inside a stack keeps the previous spectrum in it
+        if (this.active && this.overlay.has(doc.id)) this.overlay.add(this.active.id);
         this.active = doc; this.overlay.delete(doc.id);
         this.viewer.setDoc(doc);
         this.syncOverlays();
@@ -438,7 +460,7 @@ export class WorkspaceView extends ItemView {
     private copyEmbed() {
         const d = this.active; if (!d) return;
         const p = d.saveTarget && !d.dirty ? d.saveTarget : d.spec.source;
-        void navigator.clipboard.writeText(/\.(nmr|jdx|jcamp|dx|spc|csv|xy|mnova|nmredata)$/i.test(p) ? `![[${p}]]` : '```nmr\n' + p + '\n```');
+        void navigator.clipboard.writeText(/\.(nmr|jdx|jcamp|dx|spc|csv|xy|mnova|nmredata)(#\d+)?$/i.test(p) ? `![[${p}]]` : '```nmr\n' + p + '\n```');
         new Notice('Embed code copied');
     }
 
@@ -506,8 +528,8 @@ export class WorkspaceView extends ItemView {
         this.status.tool.createSpan({ cls: 'cs-muted', text: ' ' + ti.hint });
         if (!d) { this.status.range.setText(''); this.status.mod.setText(''); return; }
         const dec = isNMR(d) ? 2 : 1;
-        this.status.range.setText(`${v.view.x0.toFixed(dec)} … ${v.view.x1.toFixed(dec)} ${isNMR(d) ? 'ppm' : ''} · ${d.px.length.toLocaleString()} pts`);
-        this.status.mod.setText(d.dirty ? '● modified' : d.saveTarget ? 'saved' : '');
+        this.status.range.setText(`${v.view.x0.toFixed(dec)} to ${v.view.x1.toFixed(dec)}${isNMR(d) ? ' ppm' : ''}`);
+        this.status.mod.setText(d.dirty ? 'not saved' : '');
         this.status.mod.toggleClass('is-dirty', d.dirty);
     }
 
@@ -530,27 +552,26 @@ export class WorkspaceView extends ItemView {
         const b = this.docBar; b.empty(); const d = this.active;
         b.toggle(!!d); if (!d) return;
         const s = d.spec;
-        b.createSpan({ cls: `cs-badge kind-${s.kind.toLowerCase()}`, text: KIND_LABEL[s.kind] + (s.nucleus && isNMR(d) ? ` ${s.nucleus}` : '') });
         b.createSpan({ cls: 'cs-docbar-title', text: s.title });
         const meta: string[] = [];
-        if (isNMR(d)) { meta.push(`${(s.sf || 0).toFixed(1)} MHz`); if (s.solvent) meta.push(s.solvent); }
-        meta.push(d.useFid ? 'FID → FT' : s.format);
+        if (isNMR(d)) meta.push(nmrLabel(s)); else meta.push(KIND_LABEL[s.kind]);
+        if (d.useFid) meta.push('from raw FID');
+        if (isNMR(d) && s.stick) meta.push('peak list only');
         b.createSpan({ cls: 'cs-muted', text: meta.join(' · ') });
-        if (this.overlay.size) b.createSpan({ cls: 'cs-muted', text: ` · ${this.overlay.size} overlay${this.overlay.size > 1 ? 's' : ''}` });
     }
 
     private renderDocList() {
         const l = this.docList; l.empty();
-        if (!this.docs.length) { l.createDiv({ cls: 'cs-muted cs-pad', text: 'No spectra open.' }); return; }
+        this.stackBtn.toggle(this.docs.length > 1); this.stackBtn.toggleClass('is-on', this.overlay.size > 0);
+        this.stackBtn.setAttribute('aria-label', this.overlay.size ? 'Show only the active spectrum' : 'Show all together');
+        if (!this.docs.length) { l.createDiv({ cls: 'cs-muted cs-pad', text: 'Drop files or Bruker folders here.' }); return; }
         for (const d of this.docs) {
             const act = d === this.active; const ov = this.overlay.has(d.id);
             const row = l.createDiv({ cls: 'cs-doc' + (act ? ' is-active' : '') });
-            const dot = row.createSpan({ cls: 'cs-dot' }); dot.setCssProps({ '--cs-dot-bg': act ? this.plugin.settings.lineColor : ov ? (d.color || '#888') : 'transparent', '--cs-dot-border': d.color || '#888' });
+            const dot = row.createSpan({ cls: 'cs-dot' }); dot.setCssProps({ '--cs-dot-bg': act ? 'var(--text-normal)' : ov ? (d.color || '#888') : 'transparent', '--cs-dot-border': act ? 'var(--text-normal)' : d.color || '#888' });
             const tx = row.createDiv({ cls: 'cs-doc-text' });
             tx.createDiv({ cls: 'cs-doc-title', text: d.spec.title + (d.dirty ? ' •' : '') });
-            const sub = tx.createDiv({ cls: 'cs-doc-sub' });
-            sub.createSpan({ cls: `cs-badge small kind-${d.spec.kind.toLowerCase()}`, text: KIND_LABEL[d.spec.kind] });
-            sub.createSpan({ text: isNMR(d) ? ` ${d.spec.nucleus || ''} · ${d.spec.solvent || ''}` : ` ${d.spec.format}` });
+                        tx.createDiv({ cls: 'cs-doc-sub', text: isNMR(d) ? nmrLabel(d.spec, false) + (d.spec.stick ? ' · peaks only' : '') : KIND_LABEL[d.spec.kind] });
             if (!act) {
                 const eye = row.createDiv({ cls: 'cs-icon-btn' + (ov ? ' is-on' : ''), attr: { 'aria-label': ov ? 'Remove overlay' : 'Overlay on active spectrum' } });
                 setIcon(eye, ov ? 'eye' : 'eye-off');
@@ -576,14 +597,54 @@ export class WorkspaceView extends ItemView {
         const d = this.active; if (!d) return;
         if (this.rightTab === 'info') this.panelInfo(b, d);
         else if (this.rightTab === 'proc') this.panelProc(b, d);
-        else if (this.rightTab === 'peaks') this.panelPeaks(b, d);
-        else if (this.rightTab === 'integrals') this.panelIntegrals(b, d);
-        else if (this.rightTab === 'multiplets') this.panelMultiplets(b, d);
+        else if (this.rightTab === 'signals') this.panelSignals(b, d);
         else this.panelStructure(b, d);
         b.scrollTop = scroll;
     }
 
-    private section(b: HTMLElement, title: string) { const s = b.createDiv({ cls: 'cs-section' }); s.createDiv({ cls: 'cs-section-head', text: title }); return s.createDiv({ cls: 'cs-section-body' }); }
+    /** Collapsible group; remembers whether it was closed. */
+    private section(b: HTMLElement, title: string, count?: number) {
+        const s = b.createEl('details', { cls: 'cs-section' }); s.open = !this.closed.has(title);
+        const h = s.createEl('summary', { cls: 'cs-section-head' }); h.createSpan({ text: title });
+        if (count) h.createSpan({ cls: 'cs-count', text: String(count) });
+        s.addEventListener('toggle', () => { if (s.open) this.closed.delete(title); else this.closed.add(title); });
+        return s.createDiv({ cls: 'cs-section-body' });
+    }
+
+    /** The document is readable but its raw data are not: say where they were and let the user allow that place. */
+    private missingRaw(b: HTMLElement, d: SpecDoc) {
+        const n = b.createDiv({ cls: 'cs-note' });
+        n.createDiv({ text: 'Only the peak list stored in the .mnova document is shown. The original Bruker folder was not found.' });
+        // every spectrum of the document may come from another folder; the user sees each one before allowing it
+        const file = splitPage(d.originPath).file;
+        const roots = [...new Set(this.docs.filter((q) => q.spec.stick && splitPage(q.originPath).file === file)
+            .map((q) => q.spec.meta.find(([k]) => k === 'Recorded location')?.[1] || '').filter((p) => p.includes('/')).map((p) => p.split('/').slice(0, -2).join('/')))];
+        for (const p of roots) n.createDiv({ cls: 'cs-small cs-mono cs-wrap', text: p });
+        const listed = this.plugin.settings.nmrDataFolders.split(/[\n;,]/).map((q) => q.trim());
+        const r = n.createDiv({ cls: 'cs-btnrow' });
+        const add = roots.filter((p) => p.startsWith('//') && !listed.includes(p));
+        if (add.length && !Platform.isMobile) this.btn(r, add.length > 1 ? 'Allow these folders and reload' : 'Allow this folder and reload', () => void this.allowFolders(add, d), 'folder-open', true);
+        else this.btn(r, 'Choose data folders…', () => this.plugin.openSettings(), 'settings');
+    }
+
+    private async allowFolders(roots: string[], d: SpecDoc) {
+        const st = this.plugin.settings; st.nmrDataFolders = [st.nmrDataFolders.trim(), ...roots].filter((q) => q).join('\n'); await this.plugin.saveSettings();
+        const file = splitPage(d.originPath).file;
+        for (const q of this.docs.filter((z) => splitPage(z.originPath).file === file)) this.closeDoc(q, true);
+        if (d.spec.source.startsWith('local:')) new Notice('Folder added. Open the document again to load the spectra.'); else await this.openPath(file);
+    }
+
+    private panelSignals(b: HTMLElement, d: SpecDoc) {
+        if (isNMR(d) && d.spec.stick) this.missingRaw(b, d);
+        if (isNMR(d) && !d.spec.stick) {
+            if (!d.ann.multiplets.length && !d.ann.integrals.length && !d.ann.peaks.length) b.createDiv({ cls: 'cs-note', text: 'Press Analyse to reference the spectrum and list its signals, or drag across a signal with the multiplet tool (M).' });
+            if (!/13C/i.test(d.spec.nucleus || '')) this.panelMultiplets(this.section(b, 'Multiplets', d.ann.multiplets.length), d);
+            this.panelIntegrals(this.section(b, 'Integrals', d.ann.integrals.length), d);
+        }
+        if (d.spec.kind === 'CHROM') this.panelIntegrals(this.section(b, 'Chromatogram peaks', d.ann.integrals.length), d);
+        // the peak list is the main result everywhere except in ¹H spectra
+        if (d.spec.kind !== 'CHROM') this.panelPeaks(this.section(b, isNMR(d) && !/13C/i.test(d.spec.nucleus || '') ? 'Peaks' : 'Peak list', d.ann.peaks.length), d);
+    }
 
     private row(p: HTMLElement, label: string) { const r = p.createDiv({ cls: 'cs-row' }); r.createDiv({ cls: 'cs-row-label', text: label }); return r.createDiv({ cls: 'cs-row-ctl' }); }
 
@@ -612,15 +673,15 @@ export class WorkspaceView extends ItemView {
     private panelProc(b: HTMLElement, d: SpecDoc) {
         const v = this.viewer; const p = d.proc; const s = d.spec;
         if (isNMR(d)) {
-            const sec = this.section(b, 'Data source');
+            const sec = this.section(b, 'Data');
             if (s.fid && s.y.length) {
                 const seg = sec.createDiv({ cls: 'cs-seg' });
                 const o1 = seg.createDiv({ cls: 'cs-seg-opt' + (!d.useFid ? ' is-on' : ''), text: 'Processed (1r)' });
                 const o2 = seg.createDiv({ cls: 'cs-seg-opt' + (d.useFid ? ' is-on' : ''), text: 'Raw FID' });
                 o1.onclick = () => { v.setUseFid(false); this.refresh(); }; o2.onclick = () => { v.setUseFid(true); this.refresh(); };
-            } else sec.createDiv({ cls: 'cs-muted', text: d.useFid ? 'Raw FID (Fourier-transformed here)' : s.format });
+            } else sec.createDiv({ cls: 'cs-muted cs-small', text: d.useFid ? 'Raw FID, transformed in ChemSpec' : s.format });
             if (d.useFid && s.fid) {
-                const ft = this.section(b, 'Apodization & Fourier transform');
+                const ft = this.section(b, 'Peak shape and transform');
                 this.numInput(this.row(ft, 'Line broadening (Hz)'), p.lb, 0.1, (n) => v.setProc({ lb: Math.max(0, n) }, false), [0, 5]);
                 const zr = this.row(ft, 'Zero filling');
                 const sel = zr.createEl('select', { cls: 'dropdown' });
@@ -628,23 +689,23 @@ export class WorkspaceView extends ItemView {
                 sel.onchange = () => { v.setProc({ zf: parseInt(sel.value) }); this.refresh(); };
                 ft.createDiv({ cls: 'cs-muted cs-small', text: `${s.fid.re.length.toLocaleString()} complex points · SW ${s.fid.swHz.toFixed(0)} Hz · digital filter ${s.fid.grpdly.toFixed(2)} pts` });
             }
-            const ph = this.section(b, 'Phase correction');
+            const ph = this.section(b, 'Phase');
             this.numInput(this.row(ph, 'PH0 (°)'), p.ph0, 0.5, (n) => v.setProc({ ph0: n }, false), [-180, 180]);
             this.numInput(this.row(ph, 'PH1 (°)'), p.ph1, 1, (n) => v.setProc({ ph1: n }, false), [-360, 360]);
             this.numInput(this.row(ph, 'Pivot (ppm)'), isNaN(p.pivot) ? 0 : p.pivot, 0.01, (n) => v.setProc({ pivot: n }, false));
             const pr = ph.createDiv({ cls: 'cs-btnrow' });
-            this.btn(pr, 'Auto', () => v.autoPhase(), 'wand-2', true);
-            this.btn(pr, 'Manual tool', () => this.setTool('phase'), 'rotate-cw');
+            this.btn(pr, 'Auto', () => v.autoPhase());
+            this.btn(pr, 'By mouse', () => this.setTool('phase'));
             this.btn(pr, 'Reset', () => v.setProc({ ph0: 0, ph1: 0 }));
             if (!s.yi && !d.useFid) ph.createDiv({ cls: 'cs-muted cs-small', text: 'No imaginary data: phasing uses a Hilbert-reconstructed imaginary part.' });
 
-            const bl = this.section(b, 'Baseline correction');
+            const bl = this.section(b, 'Baseline');
             const br = this.row(bl, 'Method');
             const bs = br.createEl('select', { cls: 'dropdown' });
             [['0', 'Off'], ['1', 'Linear'], ['2', 'Polynomial, order 2'], ['3', 'Polynomial, order 3'], ['4', 'Polynomial, order 4'], ['5', 'Polynomial, order 5']].forEach(([val, t]) => { const o = bs.createEl('option', { text: t, value: val }); if (Number(val) === p.baseline) o.selected = true; });
             bs.onchange = () => { v.setProc({ baseline: parseInt(bs.value) }); this.refresh(); };
 
-            const rf = this.section(b, 'Referencing');
+            const rf = this.section(b, 'Reference');
             this.row(rf, 'Applied shift').createSpan({ text: `${p.ref >= 0 ? '+' : ''}${p.ref.toFixed(4)} ppm` });
             const sr = this.row(rf, 'Solvent');
             const ss = sr.createEl('select', { cls: 'dropdown' });
@@ -652,8 +713,9 @@ export class WorkspaceView extends ItemView {
             const guess = SOLVENTS.find((q) => q.aliases.some((a) => (s.solvent || '').toLowerCase().includes(a)));
             for (const q of SOLVENTS) { const vals = is13 ? q.c : q.h; if (!vals.length) continue; const o = ss.createEl('option', { text: `${q.name}  δ ${vals[0].toFixed(2)}`, value: q.name }); if (q === guess) o.selected = true; }
             const rr = rf.createDiv({ cls: 'cs-btnrow' });
-            this.btn(rr, 'Reference', () => v.referenceSolvent(ss.value), 'target', true);
-            this.btn(rr, 'Click a peak…', () => this.setTool('reference'), 'crosshair');
+            this.btn(rr, 'Auto', () => v.referenceSolvent());
+            this.btn(rr, 'To this solvent', () => v.referenceSolvent(ss.value));
+            this.btn(rr, 'Click a peak', () => this.setTool('reference'));
             this.btn(rr, 'Reset', () => v.setProc({ ref: 0 }));
         } else if (s.kind === 'CHROM') {
             const tr = this.section(b, 'Traces');
@@ -713,11 +775,10 @@ export class WorkspaceView extends ItemView {
     private panelPeaks(b: HTMLElement, d: SpecDoc) {
         const v = this.viewer; const s = d.spec;
         const bar = b.createDiv({ cls: 'cs-btnrow' });
-        this.btn(bar, 'Auto pick', () => v.autoPeaks(), 'wand-2', true);
-        this.btn(bar, 'Tool', () => this.setTool('peak'), 'mountain');
-        this.btn(bar, 'Copy', () => { void navigator.clipboard.writeText(peakReport(d, this.plugin.settings.peakDecimals)); new Notice('Peak list copied'); }, 'copy');
-        this.btn(bar, 'Clear', () => v.clear('peaks'), 'trash-2');
-        if (!d.ann.peaks.length) { b.createDiv({ cls: 'cs-muted cs-pad', text: 'No peaks. Use “Auto pick” or the peak tool (K): click a peak or drag a box whose height sets the threshold.' }); return; }
+        this.btn(bar, 'Find peaks', () => v.autoPeaks());
+        this.btn(bar, 'Copy', () => { void navigator.clipboard.writeText(peakReport(d, this.plugin.settings.peakDecimals)); new Notice('Peak list copied'); });
+        if (d.ann.peaks.length) this.btn(bar, 'Clear', () => v.clear('peaks'));
+        if (!d.ann.peaks.length) { b.createDiv({ cls: 'cs-muted cs-small', text: 'Click a peak with the peak tool (K), or drag a box whose height sets the threshold.' }); return; }
         const nm = isNMR(d);
         const tb = this.table(b, nm ? ['#', 'δ (ppm)', 'ν (Hz)', 'Intensity', ''] : ['#', s.xLabel, s.yLabel.split(' ')[0], '']);
         const order = d.ann.peaks.map((p, i) => ({ p, i })).sort((x, y) => (s.xReversed ? y.p - x.p : x.p - y.p));
@@ -739,10 +800,9 @@ export class WorkspaceView extends ItemView {
         if (d.spec.kind === 'CHROM') { this.panelChromIntegrals(b, d); return; }
         if (!isNMR(d)) { b.createDiv({ cls: 'cs-muted cs-pad', text: 'Integration is available for NMR spectra and chromatograms.' }); return; }
         const bar = b.createDiv({ cls: 'cs-btnrow' });
-        this.btn(bar, 'Auto', () => v.autoIntegrate(), 'wand-2', true);
-        this.btn(bar, 'Tool', () => this.setTool('integrate'), 'sigma');
-        this.btn(bar, 'Clear', () => v.clear('integrals'), 'trash-2');
-        if (!d.ann.integrals.length) { b.createDiv({ cls: 'cs-muted cs-pad', text: 'No integrals. Drag across a signal with the integration tool (I). Click a value to normalise.' }); return; }
+        this.btn(bar, 'Find', () => v.autoIntegrate());
+        if (d.ann.integrals.length) this.btn(bar, 'Clear', () => v.clear('integrals'));
+        if (!d.ann.integrals.length) { b.createDiv({ cls: 'cs-muted cs-small', text: 'Drag across a signal with the integration tool (I).' }); return; }
         const vals = integralValues(d).ints;
         const tb = this.table(b, ['#', 'From', 'To', 'Value', '']);
         d.ann.integrals.forEach((r, i) => {
@@ -761,17 +821,16 @@ export class WorkspaceView extends ItemView {
         const v = this.viewer;
         if (!isNMR(d)) { b.createDiv({ cls: 'cs-muted cs-pad', text: 'Multiplet analysis is available for NMR spectra.' }); return; }
         const bar = b.createDiv({ cls: 'cs-btnrow' });
-        this.btn(bar, 'Auto', () => v.autoMultiplets(), 'wand-2', true);
-        this.btn(bar, 'Tool', () => this.setTool('multiplet'), 'brackets');
-        this.btn(bar, 'Copy report', () => { void navigator.clipboard.writeText(nmrReport(d)); new Notice('NMR report copied'); }, 'clipboard-copy');
-        this.btn(bar, 'Clear', () => v.clear('multiplets'), 'trash-2');
-        if (!d.ann.multiplets.length) { b.createDiv({ cls: 'cs-muted cs-pad', text: 'No multiplets. Use “Auto”, or drag across a signal with the multiplet tool (M).' }); return; }
+        this.btn(bar, 'Find', () => v.autoMultiplets());
+        this.btn(bar, 'Copy report', () => { void navigator.clipboard.writeText(nmrReport(d)); new Notice('NMR report copied'); });
+        if (d.ann.multiplets.length) this.btn(bar, 'Clear', () => v.clear('multiplets'));
+        if (!d.ann.multiplets.length) { b.createDiv({ cls: 'cs-muted cs-small', text: 'Drag across a signal with the multiplet tool (M).' }); return; }
         const vals = integralValues(d).mults;
         const tb = this.table(b, ['δ (ppm)', 'Mult.', 'J (Hz)', 'nH', '']);
         const order = d.ann.multiplets.map((m, i) => ({ m, i })).sort((x, y) => y.m.center - x.m.center);
         for (const { m, i } of order) {
             const tr = tb.createEl('tr');
-            tr.createEl('td', { cls: 'cs-mono', text: m.mult === 'm' ? `${m.from.toFixed(2)}–${m.to.toFixed(2)}` : m.center.toFixed(3) });
+            tr.createEl('td', { cls: 'cs-mono', text: m.mult === 'm' ? `${m.from.toFixed(2)}–${m.to.toFixed(2)}` : m.center.toFixed(2) }).createDiv({ cls: 'cs-hint', text: (Math.abs(m.from - m.to) < 0.12 && signalHint(d, m.center)) || '' });
             const mt = tr.createEl('td', { cls: 'cs-edit', text: m.mult, attr: { 'aria-label': 'Click to change multiplicity' } });
             mt.onclick = (e) => {
                 e.stopPropagation(); const menu = new Menu();
@@ -787,7 +846,6 @@ export class WorkspaceView extends ItemView {
             tr.onclick = () => this.zoomTo(m.from, m.to);
         }
         const rep = b.createDiv({ cls: 'cs-report' });
-        rep.createDiv({ cls: 'cs-section-head', text: 'Report' });
         rep.createDiv({ cls: 'cs-report-text', text: nmrReport(d) });
     }
 
@@ -885,7 +943,7 @@ export class WorkspaceView extends ItemView {
         ch.forEach((c, i) => {
             if (i === d.proc.channel) return;
             const o = newDoc({ ...d.spec, y: c.y, channels: undefined, title: `${d.spec.title} · ${c.name}` }, this.plugin.settings);
-            this.docs.push(o); o.color = OVERLAY_COLORS[(i + 1) % OVERLAY_COLORS.length]; this.overlay.add(o.id);
+            this.docs.push(o); o.color = OVERLAY_COLORS[i % OVERLAY_COLORS.length]; this.overlay.add(o.id);
         });
         this.viewer.flags.stack = 'stack'; this.syncOverlays(); this.refresh();
     }
@@ -894,9 +952,8 @@ export class WorkspaceView extends ItemView {
         const v = this.viewer;
         const bar = b.createDiv({ cls: 'cs-btnrow' });
         this.btn(bar, 'Auto integrate', () => { v.pushUndo(); chromAutoIntegrate(d, v.view.x0, v.view.x1); v.touched('ann'); }, 'wand-2', true);
-        this.btn(bar, 'Tool', () => this.setTool('integrate'), 'sigma');
         this.btn(bar, 'Copy table', () => { const vals = integralValues(d).ints; void navigator.clipboard.writeText(['RT (min)\tFrom\tTo\tArea %', ...d.ann.integrals.map((r, k) => `${this.apex(d, r).toFixed(3)}\t${r.from.toFixed(3)}\t${r.to.toFixed(3)}\t${vals[k].toFixed(2)}`)].join('\n')); new Notice('Peak table copied'); }, 'copy');
-        this.btn(bar, 'Clear', () => v.clear('integrals'), 'trash-2');
+        if (d.ann.integrals.length) this.btn(bar, 'Clear', () => v.clear('integrals'));
         if (!d.ann.integrals.length) { b.createDiv({ cls: 'cs-muted cs-pad', text: 'No peaks integrated. Use “Auto integrate” or drag across a peak with the integration tool (I).' }); return; }
         const vals = integralValues(d).ints;
         const tb = this.table(b, ['#', 'RT (min)', 'From', 'To', 'Area %', '']);
@@ -958,7 +1015,7 @@ export class WorkspaceView extends ItemView {
         if (d.spec.kind === 'MS') { this.hrmsSection(b, d, mol ? composition(mol) : null); return; }
         const pa = this.section(b, d.spec.kind === 'IR' ? 'Functional groups & bands' : 'Prediction & assignment');
         const r2 = pa.createDiv({ cls: 'cs-btnrow' });
-        this.btn(r2, v.predOverlay ? 'Hide prediction' : 'Show prediction', () => v.togglePrediction(), 'sparkles', !v.predOverlay);
+        this.btn(r2, v.predOverlay ? 'Hide prediction' : 'Show prediction', () => v.togglePrediction(), 'sparkles');
         this.btn(r2, 'Auto-assign', () => v.runAssign(), 'link', true);
         if (d.ann.assign.length) this.btn(r2, 'Clear', () => v.clearAssign(), 'eraser');
         const res = v.lastAssign;

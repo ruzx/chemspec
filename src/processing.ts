@@ -2,7 +2,7 @@
 //  ChemSpec – numerical processing (FFT, phasing, baseline,
 //  peak picking, integration, multiplet analysis)
 // ─────────────────────────────────────────────────────────────
-import { FidData, Multiplet, SpecDoc } from './types';
+import { FidData, Multiplet, SpecDoc, WATER, solventByName } from './types';
 
 // ── helpers ──────────────────────────────────────────────────
 export const nextPow2 = (n: number) => { let p = 1; while (p < n) p <<= 1; return p; };
@@ -233,6 +233,22 @@ export function processDoc(doc: SpecDoc) {
     doc.px = x; doc.py = y;
     let mx = 0; for (let i = 0; i < y.length; i++) { const v = Math.abs(y[i]); if (v > mx) mx = v; }
     doc.yMaxAbs = mx || 1;
+    doc.yDisp = displayMax(doc);
+}
+
+/** Tallest line outside the solvent and water windows, so that a huge solvent peak does not flatten the compound. */
+function displayMax(doc: SpecDoc): number {
+    const s = doc.spec, x = doc.px, y = doc.py;
+    if (s.kind !== 'NMR' || s.stick || y.length < 64) return doc.yMaxAbs;
+    const is13 = /13C/i.test(s.nucleus || ''); if (!is13 && !/1H/i.test(s.nucleus || '')) return doc.yMaxAbs;
+    const sv = solventByName(s.solvent); if (!sv) return doc.yMaxAbs;
+    const win: [number, number][] = (is13 ? sv.c : sv.h).map((v) => [v, is13 ? 1.3 : 0.12]);
+    if (!is13 && WATER[sv.name] !== undefined) win.push([WATER[sv.name], 0.15]);
+    if (!is13) win.push([0, 0.06]);
+    let t = 0;
+    for (let i = 0; i < x.length; i++) { const v = Math.abs(y[i]); if (v > t && !win.some(([c, w]) => Math.abs(x[i] - c) < w)) t = v; }
+    // nothing but solvent: keep the plain scale instead of blowing up the noise
+    return t > 30 * estimateNoise(y) ? Math.max(t, doc.yMaxAbs / 200) : doc.yMaxAbs;
 }
 
 /** Complex data currently feeding the phase stage (for auto phase). */

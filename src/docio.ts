@@ -3,9 +3,10 @@
 // ─────────────────────────────────────────────────────────────
 import { Annotations, ChemSpecSettings, DEFAULT_PROC, StructureInfo, Multiplet, ProcParams, SpecDoc, Spectrum, emptyAnnotations, SpecKind } from './types';
 import { FileSource, baseName, dirName, extOf } from './source';
-import { parseDelimited, parseJcamp, parseSPC, makeSpectrum, cvBreaks } from './parsers';
+import { parseDelimited, parseJcampAll, parseSPC, makeSpectrum, cvBreaks } from './parsers';
 import { findNmrDataset, loadBruker, loadVarian } from './vendors';
-import { NmrData, loadMnova, parseNmredata } from './mnova';
+import { MnovaRecord, NmrData, loadMnova, parseNmredata } from './mnova';
+import { dataRoots, findRawData } from './rawdata';
 import { indexOf, integrate, processDoc, rng } from './processing';
 
 let idCounter = 0;
@@ -20,43 +21,131 @@ export function newDoc(spec: Spectrum, settings: ChemSpecSettings, saveTarget = 
     const useFid = !!spec.fid && (spec.y.length === 0 || settings.brukerPreferFid);
     const doc: SpecDoc = {
         id: newId(), spec, proc, ann: emptyAnnotations(), useFid, saveTarget, originPath, dirty: false,
-        px: spec.x, py: spec.y, yMaxAbs: 1, cache: {},
+        px: spec.x, py: spec.y, yMaxAbs: 1, yDisp: 1, cache: {},
     };
+    if (spec.attached) applyAttached(doc);
     processDoc(doc);
     return doc;
 }
 
-export interface LoadOptions { settings: ChemSpecSettings; saveDir: (base: string, sourceDir: string) => Promise<string>; }
+export interface LoadOptions {
+    settings: ChemSpecSettings;
+    saveDir: (base: string, sourceDir: string) => Promise<string>;
+    /** all folders of the vault (to find raw data by name) */
+    vaultFolders?: () => string[];
+}
 
-/** Load any supported dataset from a file source. */
-export async function loadDocument(src: FileSource, path: string, opt: LoadOptions): Promise<SpecDoc> {
+const PAGED = /^(.+\.(?:jdx|jcamp|dx|jcm|mnova))#(\d+)$/i;
+/** "file.jdx#3" → the file and its third spectrum. */
+export function splitPage(path: string): { file: string; page: number } {
+    const m = path.match(PAGED); return m ? { file: m[1], page: parseInt(m[2]) } : { file: path, page: 0 };
+}
+
+/** Results that other programs stored in the file: Mnova integrals, nmr_jdx.py records. */
+function applyAttached(doc: SpecDoc) {
+    const s = doc.spec, a = s.attached; if (!a || !s.x.length) return;
+    const hi = Math.max(s.x[0], s.x[s.x.length - 1]), lo = Math.min(s.x[0], s.x[s.x.length - 1]);
+    if (a.nmrkit) {
+        try {
+            const k = JSON.parse(a.nmrkit) as { shift_applied?: number; reference?: string; multiplets?: { centre: number; shape: string; J: number[]; lo: number; hi: number }[]; integrals?: { lo: number; hi: number; value: number }[] };
+            doc.proc.ref = k.shift_applied || 0;
+            doc.ann.integrals = (k.integrals || []).map((i) => ({ from: i.hi, to: i.lo }));
+            if (k.integrals?.length) doc.ann.intRef = { kind: 'int', index: 0, value: k.integrals[0].value };
+            if (k.reference) s.meta.push(['Referenced (nmr_jdx.py)', k.reference]);
+            return;
+        } catch { /* not readable: ignore */ }
+    }
+    if (a.integrals) {
+        const inside = (v: number) => v <= hi && v >= lo;
+        // the limits are in ppm or in Hz depending on the program version
+        const f = a.integrals.every(([p, q]) => inside(p) && inside(q)) ? 1 : a.integrals.every(([p, q]) => inside(p / (s.sf || 400)) && inside(q / (s.sf || 400))) ? 1 / (s.sf || 400) : 0;
+        if (!f) return;
+        const l = a.integrals.filter(([p, q]) => p !== q);
+        doc.ann.integrals = l.map(([p, q]) => ({ from: Math.max(p, q) * f, to: Math.min(p, q) * f }));
+        const k = l.findIndex((q) => q[2] > 0); if (k >= 0) doc.ann.intRef = { kind: 'int', index: k, value: l[k][2] };
+    }
+}
+
+/** Give the spectra of one file their own identity ("file#n") and save name. */
+async function asPages(docs: SpecDoc[], src: FileSource, path: string, opt: LoadOptions): Promise<SpecDoc[]> {
+    const many = docs.length > 1; const stem = baseName(path).replace(/\.[^.]+$/, '');
+    for (const [i, d] of docs.entries()) {
+        const id = many ? `${path}#${i + 1}` : path;
+        d.spec.source = id; d.originPath = id;
+        if (d.spec.kind === 'NMR' && !d.spec.stick && src.kind === 'vault') d.saveTarget = await opt.saveDir(many ? `${stem}_${i + 1}` : stem, dirName(path));
+    }
+    return docs;
+}
+
+/** Peak positions only, for .mnova spectra whose raw data are out of reach. Drawn as sticks, never as a trace. */
+function peakListDoc(r: MnovaRecord, st: ChemSpecSettings): SpecDoc {
+    const spec = makeSpectrum('NMR', new Float64Array(r.peaks.map((p) => p.x)), new Float64Array(r.peaks.map((p) => p.y)), {
+        title: r.name, format: 'Peak list only (raw data not found)', nucleus: r.acqus.get('NUC1') || '1H', solvent: r.acqus.get('SOLVENT') || 'Unknown', sf: parseFloat(r.procs.get('SF') || r.acqus.get('SFO1') || '400'), stick: true,
+    });
+    return newDoc(spec, st);
+}
+
+async function loadMnovaDocs(src: FileSource, path: string, opt: LoadOptions): Promise<SpecDoc[]> {
+    const st = opt.settings; const stem = baseName(path).replace(/\.mnova$/i, '');
+    const r = await loadMnova(src, path);
+    const docs: SpecDoc[] = [];
+    if (r.zipDatasets) {
+        const z = r.zipDatasets.src;
+        for (const p of r.zipDatasets.paths) {
+            const ds = await findNmrDataset(z, p); if (!ds) continue;
+            docs.push(newDoc(ds.vendor === 'bruker' ? await loadBruker(z, ds.dir, st.pdataSubpath, st.brukerPreferFid) : await loadVarian(z, ds.dir), st));
+        }
+        if (!docs.length) throw new Error('Raw data inside the .mnova archive could not be read.');
+    } else if (r.specs.length) {
+        for (const s of r.specs) { if (!s.title || s.title === 'JCAMP-DX') s.title = stem; docs.push(newDoc(s, st)); }
+    } else if (r.records) {
+        const folders = opt.vaultFolders?.() || [], roots = dataRoots(st.nmrDataFolders);
+        for (const q of r.records) {
+            const at = await findRawData(src, path, q, folders, roots);
+            let d: SpecDoc | null = null;
+            if (at) {
+                try { d = newDoc(await loadBruker(at.src, at.dir, `pdata/${q.procno}`, st.brukerPreferFid), st); d.spec.title = q.name; }
+                catch { d = null; }
+            }
+            if (!d) { if (!q.peaks.length) continue; d = peakListDoc(q, st); }
+            d.spec.meta.unshift(['Trace', at ? 'original Bruker data' : 'not available: raw data folder not found'], ['Recorded location', q.folder || 'not recorded']);
+            docs.push(d);
+        }
+        if (!docs.length) throw new Error(`“${baseName(path)}” lists ${r.records.length} spectra, but their Bruker folders were not found and the document holds no peak lists. Add the folder that holds your NMR data under Settings ▸ ChemSpec ▸ NMR data folders.`);
+    } else if (r.nmredata?.spectra.length) docs.push(nmredataDoc(r.nmredata, st, stem));
+    if (!docs.length) throw new Error('Nothing readable in this .mnova file.');
+    for (const d of docs) {
+        if (!d.spec.stick) d.spec.format = `Mnova document, ${r.note}`;
+        if (r.nmredata && (docs.length === 1 || r.nmredata.spectra.length === 0) && (r.specs.length || r.records || r.zipDatasets)) applyNmredata(d, r.nmredata);
+    }
+    return asPages(docs, src, path, opt);
+}
+
+/** Every spectrum of a file or dataset. JCAMP-DX and .mnova documents can hold several. */
+export async function loadDocuments(src: FileSource, path: string, opt: LoadOptions): Promise<SpecDoc[]> {
+    const { file, page } = splitPage(path);
+    const ext = extOf(file); const paged = JCAMP_EXT.includes(ext) || ext === 'mnova';
+    if (!paged || await src.isFolder(file).catch(() => false)) return [await loadSingle(src, path, opt)];
+    let docs: SpecDoc[];
+    if (ext === 'mnova') docs = await loadMnovaDocs(src, file, opt);
+    else {
+        docs = parseJcampAll(await src.read(file)).map((s) => { if (s.title === 'JCAMP-DX' || !s.title) s.title = baseName(file); return newDoc(s, opt.settings); });
+        docs = await asPages(docs, src, file, opt);
+    }
+    if (!page) return docs;
+    if (!docs[page - 1]) throw new Error(`“${baseName(file)}” has ${docs.length} spectra; number ${page} does not exist.`);
+    return [docs[page - 1]];
+}
+
+/** The first (or the "#n") spectrum of a file or dataset. */
+export async function loadDocument(src: FileSource, path: string, opt: LoadOptions): Promise<SpecDoc> { return (await loadDocuments(src, path, opt))[0]; }
+
+async function loadSingle(src: FileSource, path: string, opt: LoadOptions): Promise<SpecDoc> {
     const ext = extOf(path);
     const isDir = await src.isFolder(path).catch(() => false);
     const st = opt.settings;
     const name = baseName(path);
     if (!isDir && ext === 'nmr') return loadNmrJson(src, path, opt);
-    if (!isDir && JCAMP_EXT.includes(ext)) {
-        const spec = parseJcamp(await src.read(path)); spec.source = path; if (spec.title === 'JCAMP-DX') spec.title = name;
-        return newDoc(spec, st, spec.kind === 'NMR' && src.kind === 'vault' ? await opt.saveDir(name.replace(/\.[^.]+$/, ''), dirName(path)) : '', path);
-    }
-    if (!isDir && ext === 'mnova') {
-        const r = await loadMnova(src, path);
-        let doc: SpecDoc;
-        if (r.zipDataset) {
-            const ds = await findNmrDataset(r.zipDataset.src, r.zipDataset.path);
-            if (!ds) throw new Error('Raw data inside the .mnova archive could not be read.');
-            const spec = ds.vendor === 'bruker' ? await loadBruker(r.zipDataset.src, ds.dir, st.pdataSubpath, st.brukerPreferFid) : await loadVarian(r.zipDataset.src, ds.dir);
-            spec.title = name.replace(/\.mnova$/i, ''); spec.source = path; doc = newDoc(spec, st, '', path);
-        } else if (r.spec) {
-            r.spec.source = path; if (!r.spec.title || r.spec.title === 'JCAMP-DX') r.spec.title = name.replace(/\.mnova$/i, '');
-            doc = newDoc(r.spec, st, r.spec.kind === 'NMR' && src.kind === 'vault' ? await opt.saveDir(name.replace(/\.mnova$/i, ''), dirName(path)) : '', path);
-        } else if (r.nmredata) { doc = nmredataDoc(r.nmredata, st, name.replace(/\.mnova$/i, '')); doc.spec.source = path; }
-        else throw new Error('Nothing readable in this .mnova file.');
-        doc.spec.format = 'Mnova (' + r.note + ')';
-        doc.spec.meta.unshift(['Mnova', r.note]);
-        if (r.nmredata && (r.spec || r.zipDataset)) applyNmredata(doc, r.nmredata);
-        return doc;
-    }
     if (!isDir && (ext === 'nmredata' || (ext === 'sdf' && /\.nmredata\.sdf$/i.test(name)))) {
         const nd = parseNmredata(await src.read(path));
         const d = nmredataDoc(nd, st, name.replace(/(\.nmredata)?(\.sdf)?$/i, '')); d.spec.source = path; return d;
@@ -123,6 +212,8 @@ interface SavedV2 {
     structure?: StructureInfo;
     proc: ProcParams; ann: Annotations;
     view?: SpecDoc['view'];
+    /** 2: view.ys refers to the tallest non-solvent line */
+    viewScale?: number;
 }
 
 interface LegacyNmr {
@@ -140,7 +231,7 @@ export function serializeDoc(doc: SpecDoc): string {
         spectrum: { kind: s.kind, title: s.title, format: s.format, nucleus: s.nucleus, solvent: s.solvent, sf: s.sf, xLabel: s.xLabel, yLabel: s.yLabel, xReversed: s.xReversed, peaksDown: s.peaksDown, stick: s.stick,
             x: round(doc.useFid && doc.cache.x ? doc.cache.x : s.x), y: round(doc.useFid && doc.cache.re ? doc.cache.re : s.y),
             yi: (doc.useFid && doc.cache.im) ? round(doc.cache.im) : s.yi ? round(s.yi) : undefined, meta: s.meta },
-        origin: doc.originPath, useFid: doc.useFid, proc: doc.proc, ann: doc.ann, view: doc.view, structure: doc.structure,
+        origin: doc.originPath, useFid: doc.useFid, proc: doc.proc, ann: doc.ann, view: doc.view, viewScale: 2, structure: doc.structure,
     };
     return JSON.stringify(out);
 }
@@ -163,6 +254,7 @@ async function loadNmrJson(src: FileSource, path: string, opt: LoadOptions): Pro
         doc.useFid = useFid; doc.proc = { ...DEFAULT_PROC, ...d.proc };
         doc.ann = { ...emptyAnnotations(), ...d.ann };
         doc.view = d.view; doc.structure = d.structure; processDoc(doc);
+        if (doc.view && d.viewScale !== 2) doc.view.ys *= doc.yDisp / doc.yMaxAbs;
         return doc;
     }
     const L = raw as LegacyNmr;
@@ -177,6 +269,7 @@ async function loadNmrJson(src: FileSource, path: string, opt: LoadOptions): Pro
     doc.ann.multiplets = (L.multiplets || []).map((m) => ({ from: Math.max(m.startPpm, m.endPpm), to: Math.min(m.startPpm, m.endPpm), center: m.centerPpm, mult: m.multiplicity, J: m.jCouplings || [], peaks: (m.peaks || []).map((p) => p.ppm) }));
     if (L.viewOffsetPpm !== undefined && L.viewWidthPpm) doc.view = { x0: L.viewOffsetPpm, x1: L.viewOffsetPpm - L.viewWidthPpm, ys: L.yScale || 1, yOff: 0, yMin: 0, yMax: 1 };
     processDoc(doc);
+    if (doc.view) doc.view.ys *= doc.yDisp / doc.yMaxAbs;
     return doc;
 }
 

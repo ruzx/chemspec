@@ -4,9 +4,10 @@
 //   → structure from the ELN note → assignment → report + figure)
 // ─────────────────────────────────────────────────────────────
 import { App, TFile, normalizePath } from 'obsidian';
-import { ChemSpecSettings, SOLVENTS, SpecDoc, Multiplet } from './types';
+import { ChemSpecSettings, SpecDoc, Multiplet, WATER, solventByName } from './types';
+import { findReference } from './reference';
 import {
-    analyzeMultiplet, autoPhase, estimateNoise, findRegions, indexOf, integrate, phaseInput, pickPeaks, processDoc, prominentPeaks, valueAt,
+    analyzeMultiplet, autoPhase, estimateNoise, findRegions, indexOf, integrate, phaseInput, processDoc, prominentPeaks,
 } from './processing';
 import { CanvasPainter, Scene, SvgPainter, computeLayout, defaultView, makeTheme, renderScene } from './scene';
 import { autoAssign, AssignResult, makeStructure } from './analysis';
@@ -21,10 +22,7 @@ export interface AutoOptions {
 
 export interface AutoResult { doc: SpecDoc; reportPath?: string; nmrPath: string; figures: string[]; summary: string; assign: AssignResult | null; experiment?: string; warnings: string[]; }
 
-// residual solvent + water (Fulmer et al., Organometallics 2010)
-const WATER: Record<string, number> = { 'CDCl₃': 1.56, 'DMSO-d₆': 3.33, 'CD₃OD': 4.87, 'CD₃CN': 2.13, 'Acetone-d₆': 2.84, 'C₆D₆': 0.40, 'CD₂Cl₂': 1.52, 'THF-d₈': 2.46, 'Toluene-d₈': 0.43, 'Pyridine-d₅': 4.96, 'D₂O': 4.79 };
-
-export const solventOf = (doc: SpecDoc) => SOLVENTS.find((q) => q.name !== 'TMS' && q.aliases.some((a) => (doc.spec.solvent || '').toLowerCase().replace(/[^a-z0-9]/g, '').includes(a.replace(/[^a-z0-9]/g, ''))));
+export const solventOf = (doc: SpecDoc) => solventByName(doc.spec.solvent);
 
 // ── headless processing steps ────────────────────────────────
 export function autoPhaseDoc(doc: SpecDoc) {
@@ -33,32 +31,12 @@ export function autoPhaseDoc(doc: SpecDoc) {
     doc.proc.ph0 = r.ph0; doc.proc.ph1 = r.ph1; processDoc(doc);
 }
 
-export function referenceDoc(doc: SpecDoc): string | null {
-    const is13 = /13C/i.test(doc.spec.nucleus || '');
-    const tallest = (c: number[]) => c.reduce((b, p) => (valueAt(doc.px, doc.py, p) > valueAt(doc.px, doc.py, b) ? p : b), c[0]);
-    const solv = solventOf(doc); if (!solv) return is13 ? null : referenceTMS(doc);
-    const t = (is13 ? solv.c : solv.h)[0]; if (t === undefined) return null;
-    const w = is13 ? 1.5 : 0.15;
-    const c = pickPeaks(doc.px, doc.py, t + w, t - w, -Infinity);
-    if (!c.length) return null;
-    // residual solvent = tallest line in the window (TopSpin data is usually within ±0.1 ppm)
-    const hMax = valueAt(doc.px, doc.py, tallest(c));
-    const strong = c.filter((p) => valueAt(doc.px, doc.py, p) >= 0.3 * hMax);
-    let best = tallest(c);
-    if (is13 && solv.name === 'CDCl₃') {
-        // CDCl3 1:1:1 triplet (J ≈ 32 Hz ≈ 0.32 ppm at 100 MHz): use the centre line
-        const tri = strong.filter((p) => Math.abs(p - best) < 0.7).sort((a, b) => a - b);
-        if (tri.length === 3) best = tri[1];
-    }
-    const d = t - best;
+/** Reference the spectrum. `text` describes what was done, `warning` what to check. */
+export function referenceDoc(doc: SpecDoc): { text: string; warning?: string } | null {
+    const h = findReference(doc); if (!h) return null;
+    const d = h.target - h.pos;
     doc.proc.ref += d; processDoc(doc);
-    return `${solv.name} δ ${t.toFixed(2)} (${d >= 0 ? '+' : ''}${d.toFixed(3)} ppm)`;
-}
-
-function referenceTMS(doc: SpecDoc): string | null {
-    const t = pickPeaks(doc.px, doc.py, 0.1, -0.1, 20 * estimateNoise(doc.py)); if (!t.length) return null;
-    const p = t.reduce((b, q) => (Math.abs(q) < Math.abs(b) ? q : b), t[0]);
-    doc.proc.ref -= p; processDoc(doc); return `TMS δ 0.00 (${(-p).toFixed(3)} ppm)`;
+    return { text: `${h.label} δ ${h.target.toFixed(2)} (${d >= 0 ? '+' : ''}${d.toFixed(3)} ppm)`, warning: h.warning };
 }
 
 export interface Classified { m: Multiplet; i: number; kind: 'signal' | 'solvent' | 'water' | 'TMS' | 'minor'; n: number; raw: number; }
@@ -157,7 +135,7 @@ export function figureView(doc: SpecDoc, st: ChemSpecSettings) {
     const solv = solventOf(doc); const sv = solv ? (is13 ? solv.c : solv.h) : [];
     let tall = 0;
     for (let i = 0; i < doc.px.length; i++) { const x = doc.px[i]; if (x > v.x0 || x < v.x1 || sv.some((q) => Math.abs(q - x) < (is13 ? 1.2 : 0.03)) || Math.abs(x) < 0.05) continue; tall = Math.max(tall, doc.py[i]); }
-    if (tall > 0) v.ys = Math.min(50, doc.yMaxAbs / tall);
+    if (tall > 0) v.ys = Math.min(50, doc.yDisp / tall);
     return v;
 }
 
@@ -213,12 +191,45 @@ export function structureFromNote(text: string): string | null {
     return null;
 }
 
+// ── analysis shared by the workspace button and automatic processing ──
+/** Multiplets with proton counts (¹H), or a peak list (everything else). Replaces earlier results. */
+export function analyzeDoc(doc: SpecDoc, st: ChemSpecSettings): Classified[] {
+    const s = doc.spec; const nmr = s.kind === 'NMR'; const is13 = /13C/i.test(s.nucleus || ''), is1H = /1H/i.test(s.nucleus || '1H');
+    const full: [number, number] = [Math.min(...[doc.px[0], doc.px[doc.px.length - 1]]), Math.max(...[doc.px[0], doc.px[doc.px.length - 1]])];
+    if (nmr && is1H) {
+        const lo = -0.5, hi = 14; const sf = s.sf || 400; const noise = estimateNoise(doc.py);
+        // high-dynamic-range spectra: Lorentzian tails of strong lines stay above k·σ over ppm-wide stretches,
+        // so also require a small fraction of the tallest real (non-solvent) line
+        const tall = tallestSignal(doc, lo, hi);
+        doc.ann.multiplets = findRegions(doc.px, doc.py, sf, st.peakSensitivity, tall * 0.002).filter(([a, b]) => Math.min(a, b) > lo && Math.max(a, b) < hi).map(([a, b]) => analyzeMultiplet(doc.px, doc.py, a, b, sf, noise));
+        const cls = classifySignals(doc);
+        // keep solvent / water / TMS out of the annotations (they stay in the report as “not reported”)
+        doc.ann.multiplets = cls.filter((c) => c.kind === 'signal' || c.kind === 'minor').map((c) => c.m);
+        const big = cls.filter((c) => c.kind === 'signal'); normalise(doc, new Set(doc.ann.multiplets.map((m, i) => i).filter((i) => !big.some((b) => b.m === doc.ann.multiplets[i]))));
+        doc.ann.peaks = [];   // line positions live in the multiplets; a peak list only clutters a 1H figure
+        return cls;
+    }
+    if (nmr) {
+        const [lo, hi] = is13 ? [-5, 230] : full; const noise = estimateNoise(doc.py);
+        const solv = solventOf(doc); const sv = is13 && solv ? solv.c : [];
+        doc.ann.peaks = prominentPeaks(doc.px, doc.py, hi, lo, noise * st.peakSensitivity * 0.6, noise * st.peakSensitivity * 1.2).filter((p) => !sv.some((q) => Math.abs(p - q) < 0.6));
+        return [];
+    }
+    let lo = Infinity, hi = -Infinity; for (const v of doc.px) { lo = Math.min(lo, v); hi = Math.max(hi, v); }
+    let mn = Infinity, mx = -Infinity; for (const v of doc.py) { mn = Math.min(mn, v); mx = Math.max(mx, v); }
+    const down = !!s.peaksDown;
+    doc.ann.peaks = prominentPeaks(doc.px, doc.py, lo, hi, (mx - mn) * 0.04, down ? mx - (mx - mn) * 0.04 : mn + (mx - mn) * 0.05, down);
+    return [];
+}
+
 // ── main entry ───────────────────────────────────────────────
 export async function autoProcess(app: App, st: ChemSpecSettings, doc: SpecDoc, o: AutoOptions, write: { text: (p: string, t: string) => Promise<void>; bin: (p: string, b: ArrayBuffer) => Promise<void> }): Promise<AutoResult> {
     const warnings: string[] = []; const s = doc.spec;
     const is13 = /13C/i.test(s.nucleus || ''); const nmr = s.kind === 'NMR';
     const dsDir = doc.originPath || s.source;
-    const sample = baseName(dirName(dsDir) || dsDir); const expno = baseName(dsDir);
+    // a dataset folder is named by its parent (sample/expno), a file by itself
+    const asFile = baseName(dsDir).match(/^(.+)\.(?:jdx|jcamp|dx|jcm|mnova|nmredata|nmr|spc|csv|tsv|txt|xy)(?:#(\d+))?$/i);
+    const sample = asFile ? asFile[1] : baseName(dirName(dsDir) || dsDir); const expno = asFile ? asFile[2] || '' : baseName(dsDir);
     const stem = (/^\d+$/.test(expno) ? `${sample}-${expno}` : sample).replace(/[\\/:*?"<>|]+/g, '_') + (nmr ? `_${(s.nucleus || '1H').replace(/[^A-Za-z0-9]/g, '')}` : '');
     const out = normalizePath(o.outputFolder || dirName(dsDir) || '/');
     const file = (ext: string) => normalizePath(`${out}/${stem}.${ext}`);
@@ -228,33 +239,10 @@ export async function autoProcess(app: App, st: ChemSpecSettings, doc: SpecDoc, 
         if (o.reprocessFid && s.fid && !doc.useFid) { doc.useFid = true; doc.cache = {}; processDoc(doc); }
         if (o.phase && doc.useFid) autoPhaseDoc(doc);
         if (o.baseline && doc.useFid) { doc.proc.baseline = 3; processDoc(doc); }   // TopSpin 1r is already baseline-corrected
-        if (o.reference) { const r = referenceDoc(doc); if (!r) warnings.push(`Not referenced (solvent “${s.solvent}” not recognised or signal not found).`); else s.meta.push(['Referenced', r]); }
+        if (o.reference) { const r = referenceDoc(doc); if (!r) warnings.push(`Not referenced: no clear ${s.solvent || 'solvent'} or TMS signal. The axis is as recorded by the spectrometer.`); else { s.meta.push(['Referenced', r.text]); if (r.warning) warnings.push(`Reference: ${r.warning}`); } }
     }
     // 2. analysis
-    let cls: Classified[] = [];
-    const lo = nmr ? (is13 ? -5 : -0.5) : Math.min(...doc.px), hi = nmr ? (is13 ? 230 : 12) : Math.max(...doc.px);
-    if (nmr && !is13) {
-        const sf = s.sf || 400; const noise = estimateNoise(doc.py);
-        // high-dynamic-range spectra: Lorentzian tails of strong lines stay above k·σ over ppm-wide stretches,
-        // so also require a small fraction of the tallest real (non-solvent) line
-        const tall = tallestSignal(doc, lo, hi);
-        doc.ann.multiplets = findRegions(doc.px, doc.py, sf, st.peakSensitivity, tall * 0.002).filter(([a, b]) => Math.min(a, b) > lo && Math.max(a, b) < hi).map(([a, b]) => analyzeMultiplet(doc.px, doc.py, a, b, sf, noise));
-        cls = classifySignals(doc);
-        // keep solvent / water / TMS out of the annotations (they stay in the report as “not reported”)
-        const keepIdx = cls.filter((c) => c.kind === 'signal' || c.kind === 'minor');
-        doc.ann.multiplets = keepIdx.map((c) => c.m);
-        const big = cls.filter((c) => c.kind === 'signal'); normalise(doc, new Set(doc.ann.multiplets.map((m, i) => i).filter((i) => !big.some((b) => b.m === doc.ann.multiplets[i]))));
-        doc.ann.peaks = [];   // line positions live in the multiplets; a peak list only clutters a 1H figure
-    } else if (nmr) {
-        const noise = estimateNoise(doc.py);
-        const solv = solventOf(doc); const sv = solv ? solv.c : [];
-        doc.ann.peaks = prominentPeaks(doc.px, doc.py, hi, lo, noise * st.peakSensitivity * 0.6, noise * st.peakSensitivity * 1.2).filter((p) => !sv.some((q) => Math.abs(p - q) < 0.6));
-    } else {
-        let i0 = indexOf(doc.px, lo), i1 = indexOf(doc.px, hi); if (i0 > i1) [i0, i1] = [i1, i0];
-        let mn = Infinity, mx = -Infinity; for (let i = i0; i <= i1; i++) { mn = Math.min(mn, doc.py[i]); mx = Math.max(mx, doc.py[i]); }
-        const down = !!s.peaksDown;
-        doc.ann.peaks = prominentPeaks(doc.px, doc.py, lo, hi, (mx - mn) * 0.04, down ? mx - (mx - mn) * 0.04 : mn + (mx - mn) * 0.05, down);
-    }
+    const cls = analyzeDoc(doc, st);
     // 3. structure from the experiment note
     let expNote: TFile | null = null; let assign: AssignResult | null = null;
     const code = sampleCode(sample);

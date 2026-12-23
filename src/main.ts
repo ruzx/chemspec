@@ -1,9 +1,9 @@
-import { FileView, MarkdownPostProcessorContext, MarkdownRenderChild, Notice, Plugin, TFile, WorkspaceLeaf, normalizePath } from 'obsidian';
+import { FileView, MarkdownPostProcessorContext, MarkdownRenderChild, Notice, Plugin, TFile, TFolder, WorkspaceLeaf, normalizePath } from 'obsidian';
 import { hrmsBlock, predictIrBlock, predictMsBlock, predictNmrBlock, tlcBlock } from './blocks';
 import { ChemSpecSettings, SpecDoc } from './types';
-import { DEFAULT_SETTINGS, ChemSpecSettingTab } from './settings';
+import { DEFAULT_SETTINGS, ChemSpecSettingTab, OLD_COLORS } from './settings';
 import { FileSource, VaultSource, joinPath } from './source';
-import { loadDocument, newId, serializeDoc, simulateFromText } from './docio';
+import { LoadOptions, loadDocuments, newId, serializeDoc, simulateFromText, splitPage } from './docio';
 import { processDoc } from './processing';
 import { CardOptions, SpectrumCard } from './embed';
 import { VIEW_TYPE_WORKSPACE, WorkspaceView } from './workspace';
@@ -99,7 +99,7 @@ export default class ChemSpecPlugin extends Plugin {
             for (const g of groups) {
                 const card = new SpectrumCard(el, this, opts);
                 ctx.addChild(new CardChild(card));
-                void card.load(() => Promise.all(g.map((p) => this.loadDoc(this.resolve(p, ctx.sourcePath))))).then(async () => {
+                void card.load(async () => (await Promise.all(g.map((p) => this.loadDocs(this.resolve(p, ctx.sourcePath))))).flat()).then(async () => {
                     if (!structure || !card.viewer) return;
                     let t = structure;
                     if (/\.(mol|sdf|smi|smiles|chemedit|ket)$/i.test(t)) { const f = this.app.metadataCache.getFirstLinkpathDest(t.replace(/^\[\[|\]\]$/g, ''), ctx.sourcePath); if (f) { t = await this.app.vault.read(f); if (f.extension === 'sdf') t = t.split('$$$$')[0]; if (/smi/.test(f.extension)) t = t.trim().split(/\s+/)[0]; } }
@@ -133,7 +133,8 @@ export default class ChemSpecPlugin extends Plugin {
 
     resolvePath(p: string, from: string) { return this.resolve(p, from); }
 
-    private resolve(p: string, from: string) {
+    private resolve(p: string, from: string): string {
+        const { file, page } = splitPage(p); if (page) return `${this.resolve(file, from)}#${page}`;
         const n = normalizePath(p);
         if (this.app.vault.getAbstractFileByPath(n)) return n;
         const f = this.app.metadataCache.getFirstLinkpathDest(p, from);
@@ -148,16 +149,21 @@ export default class ChemSpecPlugin extends Plugin {
         embed.setAttribute('data-chemspec', '1');
         embed.empty(); embed.addClass('cs-embed');
         const card = new SpectrumCard(embed, this);
-        window.requestAnimationFrame(() => void card.load(async () => [await this.loadDoc(file.path)]));
+        const page = src.match(/#(\d+)$/)?.[1];
+        window.requestAnimationFrame(() => void card.load(() => this.loadDocs(file.path + (page ? `#${page}` : ''))));
     }
 
     // ── documents ──────────────────────────────────────
-    async loadDoc(path: string, src?: FileSource): Promise<SpecDoc> {
-        return loadDocument(src || this.vault, path, {
+    private loadOptions(): LoadOptions {
+        return {
             settings: this.settings,
             saveDir: async (base, sourceDir) => joinPath(this.settings.saveFolder ? normalizePath(this.settings.saveFolder) : sourceDir, `${base}_processed.nmr`),
-        });
+            vaultFolders: () => this.app.vault.getAllLoadedFiles().filter((f) => f instanceof TFolder).map((f) => f.path),
+        };
     }
+    /** Every spectrum in a file; "file.jdx#2" gives only the second. */
+    async loadDocs(path: string, src?: FileSource): Promise<SpecDoc[]> { return loadDocuments(src || this.vault, path, this.loadOptions()); }
+    async loadDoc(path: string, src?: FileSource): Promise<SpecDoc> { return (await this.loadDocs(path, src))[0]; }
 
     async saveDoc(doc: SpecDoc) {
         const target = normalizePath(doc.saveTarget);
@@ -236,7 +242,16 @@ export default class ChemSpecPlugin extends Plugin {
                 for (const e of ['mnova', 'nmredata']) if (!l.includes(e)) l.push(e);
                 this.settings[k] = l.join(', ');
             }
-            this.settings.settingsVersion = 3; await this.saveSettings();
+            this.settings.settingsVersion = 3;
+        }
+        // calmer default colours in 1.3; colours chosen by the user are kept
+        if (this.settings.settingsVersion < 4) {
+            const c = [this.settings.lineColor, this.settings.integralColor, this.settings.multipletColor, this.settings.peakColor].map((q) => q.toLowerCase());
+            if (OLD_COLORS.some((o) => o.every((v, i) => v === c[i]))) {
+                for (const k of ['lineColor', 'integralColor', 'multipletColor', 'peakColor'] as const) this.settings[k] = DEFAULT_SETTINGS[k];
+                if (this.settings.lineWidth === 1.1 || this.settings.lineWidth === 1.2) this.settings.lineWidth = DEFAULT_SETTINGS.lineWidth;
+            }
+            this.settings.settingsVersion = 4; await this.saveSettings();
         }
     }
     async saveSettings() { await this.saveData(this.settings); }
@@ -257,7 +272,7 @@ class ChemSpecFileView extends FileView {
         this.card?.destroy();
         this.contentEl.empty(); this.contentEl.addClass('cs-fileview');
         this.card = new SpectrumCard(this.contentEl, this.plugin, { height: 'fill' });
-        await this.card.load(async () => [await this.plugin.loadDoc(file.path)]);
+        await this.card.load(() => this.plugin.loadDocs(file.path));
     }
     async onUnloadFile() { this.card?.destroy(); this.card = null; }
 }

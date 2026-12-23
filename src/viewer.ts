@@ -2,7 +2,9 @@
 //  Interactive spectrum viewer (shared by workspace and embeds)
 // ─────────────────────────────────────────────────────────────
 import { Menu, Notice } from 'obsidian';
-import { ChemSpecSettings, Multiplet, ProcParams, SOLVENTS, SpecDoc, ViewState } from './types';
+import { ChemSpecSettings, Multiplet, ProcParams, SpecDoc, ViewState } from './types';
+import { findReference } from './reference';
+import { analyzeDoc, autoPhaseDoc, referenceDoc } from './pipeline';
 import {
     CanvasPainter, Layout, Scene, SceneFlags, SvgPainter, computeLayout, cvScale, defaultView, isNMR, makeTheme,
     pxToX, renderScene, segmentRange, yMap,
@@ -132,7 +134,7 @@ export class Viewer {
     scene(paper = false, title?: string): Scene {
         const ov = this.predOverlay ? [...this.overlays, this.predOverlay] : this.overlays;
         return { doc: this.doc, overlays: ov, view: this.view, st: this.host.settings, theme: makeTheme(this.el, this.host.settings, paper), flags: this.flags, compact: this.compact, pivot: this.tool === 'phase' ? this.doc.proc.pivot : undefined, title,
-            mol: ensureMol(this.doc), structure: this.doc.structure, showStructure: this.showStructure, hl: paper ? undefined : this.hl || undefined };
+            mol: ensureMol(this.doc), res: paper ? undefined : window.devicePixelRatio || 1, structure: this.doc.structure, showStructure: this.showStructure, hl: paper ? undefined : this.hl || undefined };
     }
 
     draw() {
@@ -256,7 +258,7 @@ export class Viewer {
         const x = this.doc.px, y = this.doc.py;
         let i0 = indexOf(x, this.view.x0), i1 = indexOf(x, this.view.x1); if (i0 > i1) [i0, i1] = [i1, i0];
         const [mn, mx] = range(y, i0, i1);
-        if (isNMR(this.doc)) { this.view.ys = (this.doc.yMaxAbs / Math.max(Math.abs(mx), 1e-30)); this.view.yOff = 0; }
+        if (isNMR(this.doc)) { this.view.ys = (this.doc.yDisp / Math.max(Math.abs(mx), 1e-30)); this.view.yOff = 0; }
         else { const pad = (mx - mn) * 0.06 || 1; this.view.yMin = mn - pad; this.view.yMax = mx + pad; }
         this.touched('view');
     }
@@ -293,18 +295,29 @@ export class Viewer {
     }
 
     referenceSolvent(name?: string) {
-        const s = this.doc.spec; const is13 = /13C/i.test(s.nucleus || '');
-        const solv = name ? SOLVENTS.find((q) => q.name === name) : SOLVENTS.find((q) => q.aliases.some((a) => (s.solvent || '').toLowerCase().includes(a)));
-        if (!solv) { new Notice(`No reference value known for solvent "${s.solvent}". Use the Reference tool instead.`); return; }
-        const targets = is13 ? solv.c : solv.h;
-        if (!targets.length) { new Notice(`${solv.name}: no ${is13 ? '13C' : '1H'} reference signal`); return; }
-        const t = targets[0]; const w = is13 ? 2 : 0.25;
-        const x = this.doc.px, y = this.doc.py;
-        const cands = pickPeaks(x, y, t + w, t - w, -Infinity);
-        if (!cands.length) { new Notice('No peak found near the expected solvent signal.'); return; }
-        let best = cands[0]; for (const c of cands) if (valueAt(x, y, c) > valueAt(x, y, best)) best = c;
-        this.setProc({ ref: this.doc.proc.ref + (t - best) });
-        new Notice(`Referenced ${solv.name} to δ ${t.toFixed(2)} ppm (shift ${(t - best >= 0 ? '+' : '')}${(t - best).toFixed(4)})`);
+        const h = findReference(this.doc, name);
+        if (!h) { new Notice(name ? `No ${name} signal found near its expected position.` : 'No clear solvent or TMS signal, so the axis is left as recorded. To set it yourself, use “Click a peak”.'); return; }
+        const d = h.target - h.pos;
+        this.setProc({ ref: this.doc.proc.ref + d });
+        new Notice(`Referenced to ${h.label}, δ ${h.target.toFixed(2)} (${d >= 0 ? '+' : ''}${d.toFixed(4)} ppm)${h.warning ? '\n' + h.warning : ''}`, h.warning ? 9000 : 4000);
+    }
+
+    /** One click: phase (FID data), reference, then signals. A single undo step. */
+    analyze() {
+        const d = this.doc; if (d.spec.stick && isNMR(d)) { new Notice('Only a peak list is available for this spectrum.'); return; }
+        if (d.spec.kind === 'CV') { this.cvFindPeaks(false); return; }
+        if (d.spec.kind === 'CHROM') { this.autoIntegrate(); return; }
+        this.pushUndo(); const note: string[] = [];
+        if (isNMR(d)) {
+            if (d.useFid) { autoPhaseDoc(d); note.push('phased'); }
+            const before = d.proc.ref; const r = referenceDoc(d);
+            if (r) { this.shiftAnnotations(d.proc.ref - before); note.push(`referenced to ${r.text}`); if (r.warning) note.push(r.warning); }
+            else note.push('no clear solvent signal, axis left as recorded');
+        }
+        analyzeDoc(d, this.host.settings);
+        note.push(d.ann.multiplets.length ? `${d.ann.multiplets.length} signals` : `${d.ann.peaks.length} peaks`);
+        new Notice(`Analysed: ${note.join(' · ')}`, 6000);
+        this.touched('proc');
     }
 
     // ── analysis ───────────────────────────────────────
@@ -528,7 +541,7 @@ export class Viewer {
         const c = createEl('canvas'); c.width = w * scale; c.height = h * scale;
         const ctx = c.getContext('2d'); if (!ctx) return Promise.resolve(null);
         ctx.scale(scale, scale);
-        const sc = this.scene(true, this.doc.spec.title);
+        const sc = this.scene(true, this.doc.spec.title); sc.res = scale;
         renderScene(new CanvasPainter(ctx), sc, computeLayout(sc, w, h));
         return new Promise((res) => c.toBlob((b) => res(b), 'image/png'));
     }
@@ -730,9 +743,13 @@ export class Viewer {
         menu.addItem((i) => i.setTitle('Previous zoom').setIcon('undo-2').onClick(() => this.prevZoom()));
         menu.addItem((i) => i.setTitle('Fit height to view').setIcon('move-vertical').onClick(() => this.fitY()));
         menu.addSeparator();
-        const tools: Tool[] = isNMR(this.doc) ? ['zoom', 'pan', 'cursor', 'peak', 'integrate', 'multiplet', 'phase', 'reference'] : ['zoom', 'pan', 'cursor', 'peak'];
-        for (const t of tools) menu.addItem((i) => i.setTitle(TOOL_INFO[t].label).setIcon(TOOL_INFO[t].icon).setChecked(this.tool === t).onClick(() => this.setTool(t)));
+        this.toolItems(menu);
         this.host.extraMenu?.(menu);
         menu.showAtMouseEvent(e);
+    }
+
+    toolItems(menu: Menu) {
+        const tools: Tool[] = isNMR(this.doc) ? ['zoom', 'pan', 'cursor', 'peak', 'integrate', 'multiplet', 'phase', 'reference'] : ['zoom', 'pan', 'cursor', 'peak'];
+        for (const t of tools) menu.addItem((i) => i.setTitle(TOOL_INFO[t].label).setIcon(TOOL_INFO[t].icon).setChecked(this.tool === t).onClick(() => this.setTool(t)));
     }
 }

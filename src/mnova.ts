@@ -2,16 +2,22 @@
 //  Mestrelab .mnova documents (closed format – best effort) and
 //  NMReDATA (open SDF-based format that Mnova exports).
 //
-//  .mnova strategy, in order:
-//   1. sidecar export next to it (X.jdx / X.dx / X.nmredata …)
+//  .mnova documents are opened read-only and never written.
+//  Order of attempts:
+//   1. an export with the same name next to it (X.jdx / X.nmredata …)
 //   2. zip container → embedded spectra / raw vendor data
-//   3. embedded JCAMP-DX or Bruker parameter text, plain or inside
-//      zlib / qCompress blocks
-//  Anything else gives a clear message on how to export from Mnova.
+//   3. JCAMP-DX text stored inside
+//   4. the ordinary TopSpin files the document carries in standard zlib
+//      blocks (acqus, procs, parm.txt, peaklist.xml) and the recorded
+//      location of the raw data → the original Bruker data are drawn
+//  The displayed trace itself is packed in Mestrelab's private encoding.
+//  It is deliberately not decoded.
+//  ChemSpec is not affiliated with Mestrelab Research.
 // ─────────────────────────────────────────────────────────────
 import { Spectrum } from './types';
 import { FileSource, baseName, dirName, joinPath } from './source';
-import { parseJcamp } from './parsers';
+import { parseJcampAll } from './parsers';
+import { unzlib } from './inflate';
 import { brukerParams } from './vendors';
 import { parseMolfile, Mol } from './chem/mol';
 
@@ -92,17 +98,15 @@ export class ZipSource implements FileSource {
 // ── embedded-text scan ───────────────────────────────────────
 const latin1 = (b: Uint8Array) => new TextDecoder('latin1').decode(b);
 
-/** Find zlib-wrapped blocks (incl. Qt qCompress: 4-byte length + zlib) and inflate them. */
-export async function scanZlib(u8: Uint8Array, maxBlocks = 400): Promise<Uint8Array[]> {
-    const out: Uint8Array[] = []; let tries = 0;
-    for (let i = 0; i < u8.length - 2 && tries < maxBlocks * 4 && out.length < maxBlocks; i++) {
+/** Every zlib block of a container, in file order. */
+export function scanZlib(u8: Uint8Array, maxBlocks = 4000): Uint8Array[] {
+    const out: Uint8Array[] = [];
+    for (let i = 0; i < u8.length - 6 && out.length < maxBlocks; i++) {
         if (u8[i] !== 0x78) continue;
         const f = u8[i + 1];
         if (f !== 0x01 && f !== 0x5e && f !== 0x9c && f !== 0xda) continue;
-        if (((0x78 << 8) | f) % 31 !== 0) continue;
-        tries++;
-        const r = await inflate(u8.subarray(i), 'deflate', 32 << 20);
-        if (r && r.length > 64) { out.push(r); i += 8; }
+        const r = unzlib(u8, i, 32 << 20);
+        if (r) { if (r.data.length > 64) out.push(r.data); i = r.end - 1; }
     }
     return out;
 }
@@ -114,17 +118,71 @@ function maybeUtf16(b: Uint8Array): string | null {
     return zeros > n / 2 * 0.8 ? new TextDecoder('utf-16le').decode(b) : null;
 }
 
-export interface MnovaScan { jcamp: string[]; params: Map<string, string> | null; molfiles: string[]; texts: number; blocks: number; zip: string[]; }
+/** One spectrum of a .mnova document, as far as it is stored in readable form. */
+export interface MnovaRecord {
+    name: string; expno: string; procno: string;
+    folder: string;                  // recorded location of the raw data ('' = not recorded)
+    acqus: Map<string, string>; procs: Map<string, string>;
+    peaks: { x: number; y: number }[];   // TopSpin's own peak list
+}
 
-export async function scanMnova(buf: ArrayBuffer): Promise<MnovaScan> {
+/** Paths kept by the document (UTF-16BE strings): "name/expno" → experiment folder. */
+export function mnovaFolders(u8: Uint8Array): Map<string, string> {
+    const out = new Map<string, string>();
+    const add = (s: string) => {
+        const p = s.replace(/\\/g, '/');
+        const m = p.match(/((?:[A-Za-z]:|\/)\/?.*?([^/]+)\/(\d+))\/(?:fid|ser|acqus?|pulseprogram|pdata\/.*)$/);
+        if (m && !out.has(`${m[2]}/${m[3]}`)) out.set(`${m[2]}/${m[3]}`, m[1]);
+    };
+    // printable characters stored as 00 xx; both alignments are covered because we step byte by byte
+    for (let i = 0; i + 1 < u8.length;) {
+        if (u8[i] !== 0 || u8[i + 1] < 0x20) { i++; continue; }
+        let j = i; const c: number[] = [];
+        while (j + 1 < u8.length && ((u8[j] === 0 && u8[j + 1] >= 0x20) || (u8[j] > 0 && u8[j] < 0x20 && c.length > 0))) { c.push((u8[j] << 8) | u8[j + 1]); j += 2; }
+        if (c.length >= 10) {
+            let t = ''; for (const k of c) t += String.fromCharCode(k);
+            // the low byte of the string length can look like a first character
+            const st = t.search(/[A-Za-z]:[/\\]|[/\\]{1,2}[^/\\]/); if (st >= 0 && st <= 2) add(t.substring(st));
+            i = j;
+        } else i += c.length ? 1 : 2;
+    }
+    return out;
+}
+
+function mnovaRecords(blocks: string[], u8: Uint8Array): MnovaRecord[] {
+    const folders = mnovaFolders(u8); const out: MnovaRecord[] = []; const seen = new Set<string>();
+    // each spectrum is a run of blocks that ends with its acqus file
+    let start = 0;
+    blocks.forEach((b, i) => {
+        if (!/##\$SOLVENT=/.test(b) || !/##\$(SFO1|NUC1)=/.test(b)) return;
+        const run = blocks.slice(start, i); start = i + 1;
+        const acqus = brukerParams(b);
+        const procs = [...run].reverse().find((q) => /##\$OFFSET=/.test(q));
+        const parm = [...run].reverse().find((q) => /^Current Data Parameters/.test(q)) || '';
+        const xml = [...run].reverse().find((q) => q.includes('<PeakList1D')) || '';
+        const at = (k: string) => xml.match(new RegExp(`<PeakList1DHeader[^>]*\\b${k}="([^"]*)"`))?.[1] || '';
+        const pm = (k: string) => parm.match(new RegExp(`^${k}\\s+(\\S+)\\s*$`, 'm'))?.[1] || '';
+        const own = b.match(/^\$\$\s+(\S.*?)([^/\\]+)[/\\](\d+)[/\\]acqus?\s*$/m);
+        const name = pm('NAME') || at('name') || own?.[2] || `Spectrum ${out.length + 1}`, expno = pm('EXPNO') || at('expNo') || own?.[3] || '1';
+        const key = `${name}/${expno}`; if (seen.has(key)) return; seen.add(key);
+        const peaks = [...xml.matchAll(/<Peak1D\s+F1="([-\d.Ee+]+)"\s+intensity="([-\d.Ee+]+)"/g)].map((m) => ({ x: parseFloat(m[1]), y: parseFloat(m[2]) })).filter((q) => isFinite(q.x) && isFinite(q.y)).sort((p, q) => q.x - p.x);
+        out.push({ name, expno, procno: at('procNo') || pm('PROCNO') || '1', folder: folders.get(key) || '', acqus, procs: procs ? brukerParams(procs) : new Map<string, string>(), peaks });
+    });
+    return out;
+}
+
+export interface MnovaScan { records: MnovaRecord[]; jcamp: string[]; params: Map<string, string> | null; molfiles: string[]; texts: number; blocks: number; zip: string[]; }
+
+export function scanMnova(buf: ArrayBuffer): MnovaScan {
     const u8 = new Uint8Array(buf);
-    const res: MnovaScan = { jcamp: [], params: null, molfiles: [], texts: 0, blocks: 0, zip: [] };
+    const res: MnovaScan = { records: [], jcamp: [], params: null, molfiles: [], texts: 0, blocks: 0, zip: [] };
     const chunks: string[] = [];
     const take = (b: Uint8Array) => { chunks.push(latin1(b)); const w = maybeUtf16(b); if (w) chunks.push(w); };
     take(u8);
-    const blocks = await scanZlib(u8);
+    const blocks = scanZlib(u8);
     res.blocks = blocks.length;
     for (const b of blocks) take(b);
+    res.records = mnovaRecords(blocks.map(latin1), u8);
     for (const t of chunks) {
         let k = 0;
         while ((k = t.indexOf('##TITLE=', k)) >= 0) {
@@ -138,8 +196,11 @@ export async function scanMnova(buf: ArrayBuffer): Promise<MnovaScan> {
             const m = t.match(/##TITLE=[\s\S]*?##END=/) || t.match(/##\$[\s\S]{0,40000}/);
             if (m) res.params = brukerParams(m[0]);
         }
-        const mf = t.match(/[^\n]*\n[^\n]*\n[^\n]*\n\s*\d+\s+\d+[^\n]*V2000[\s\S]*?M {2}END/g);
-        if (mf) res.molfiles.push(...mf);
+        for (let v = t.indexOf(' V2000'); v >= 0; v = t.indexOf(' V2000', v + 6)) {
+            let a = v; for (let n = 0; n < 4 && a > 0; n++) a = t.lastIndexOf('\n', a - 1);   // three header lines + counts line
+            const e = t.indexOf('M  END', v);
+            if (e > 0 && v - a < 1000) res.molfiles.push(t.substring(a > 0 ? a + 1 : 0, e + 6));
+        }
     }
     res.texts = chunks.length;
     return res;
@@ -203,47 +264,40 @@ export function parseNmredata(text: string): NmrData {
 }
 
 // ── .mnova loader ────────────────────────────────────────────
-export interface MnovaResult { spec: Spectrum | null; nmredata: NmrData | null; zipDataset?: { src: ZipSource; path: string }; note: string; }
-
-const SIDE = ['.jdx', '.dx', '.jcamp', '.JDX', '.DX', '.nmredata', '.nmredata.sdf', '.sdf'];
+export interface MnovaResult { specs: Spectrum[]; nmredata: NmrData | null; zipDatasets?: { src: ZipSource; paths: string[] }; records?: MnovaRecord[]; note: string; }
 
 export async function loadMnova(src: FileSource, path: string): Promise<MnovaResult> {
-    const dir = dirName(path), stem = baseName(path).replace(/\.mnova$/i, '');
-    // 1. sidecar exports
-    let spec: Spectrum | null = null, nmr: NmrData | null = null;
+    const dir = dirName(path), stem = baseName(path).replace(/\.mnova$/i, '').toLowerCase();
+    // 1. exports with the same name
+    let specs: Spectrum[] = [], nmr: NmrData | null = null; const used: string[] = [];
     const sib = await src.list(dir).catch(() => ({ files: [] as string[], folders: [] as string[] }));
-    const cands = sib.files.filter((f) => { const b = baseName(f); return b !== baseName(path) && b.toLowerCase().startsWith(stem.toLowerCase()) && SIDE.some((e) => b.toLowerCase().endsWith(e.toLowerCase())); });
-    for (const f of cands.sort()) {
+    for (const f of sib.files.filter((q) => baseName(q).toLowerCase().startsWith(stem + '.')).sort()) {
         const low = f.toLowerCase();
         try {
-            if (/\.(jdx|dx|jcamp)$/.test(low) && !spec) { spec = parseJcamp(await src.read(f)); spec.meta.push(['Mnova export', baseName(f)]); }
-            else if (/\.(nmredata|sdf)$/.test(low) && !nmr) { const t = await src.read(f); if (isNmredata(t)) nmr = parseNmredata(t); }
-        } catch { /* ignore broken sidecar */ }
+            if (/\.(jdx|dx|jcamp)$/.test(low) && !specs.length) { specs = parseJcampAll(await src.read(f)); specs.forEach((s) => s.meta.push(['Mnova export', baseName(f)])); used.push(baseName(f)); }
+            else if (/\.(nmredata|sdf)$/.test(low) && !nmr) { const t = await src.read(f); if (isNmredata(t)) { nmr = parseNmredata(t); used.push(baseName(f)); } }
+        } catch { /* ignore a broken export */ }
     }
-    if (spec || nmr) return { spec, nmredata: nmr, note: `Read from Mnova export${cands.length > 1 ? 's' : ''}: ${cands.map(baseName).join(', ')}` };
+    if (specs.length) return { specs, nmredata: nmr, note: `from the export ${used.join(', ')}` };
 
     const buf = await src.readBinary(path);
     const u8 = new Uint8Array(buf);
     // 2. zip container
     if (u8[0] === 0x50 && u8[1] === 0x4b) {
         const ents = zipEntries(buf);
-        const zs = new ZipSource(buf, ents);
         const jdx = ents.find((e) => /\.(jdx|dx|jcamp)$/i.test(e.name));
-        if (jdx) { const b = await zipRead(buf, jdx); if (b) return { spec: parseJcamp(latin1(b)), nmredata: null, note: `JCAMP-DX inside the .mnova archive (${jdx.name})` }; }
-        const acq = ents.find((e) => /(^|\/)acqus$/i.test(e.name) || /(^|\/)procpar$/i.test(e.name));
-        if (acq) return { spec: null, nmredata: null, zipDataset: { src: zs, path: dirName(acq.name.replace(/\\/g, '/')) }, note: `Raw vendor data inside the .mnova archive (${dirName(acq.name) || '/'})` };
+        if (jdx) { const b = await zipRead(buf, jdx); if (b) return { specs: parseJcampAll(latin1(b)), nmredata: nmr, note: `JCAMP-DX inside the archive (${jdx.name})` }; }
+        const acq = ents.filter((e) => /(^|\/)(acqus|procpar)$/i.test(e.name)).map((e) => dirName(e.name.replace(/\\/g, '/')));
+        if (acq.length) return { specs: [], nmredata: nmr, zipDatasets: { src: new ZipSource(buf, ents), paths: acq }, note: 'raw data inside the archive' };
     }
-    // 3. embedded text
-    const sc = await scanMnova(buf);
-    if (sc.jcamp.length) {
-        const best = sc.jcamp.sort((a, b) => b.length - a.length)[0];
-        const s = parseJcamp(best);
-        s.meta.push(['Read from', 'JCAMP-DX block embedded in .mnova']);
-        const md = sc.molfiles[0];
-        return { spec: s, nmredata: md ? { mol: safeMol(md), molfile: md, solvent: '', spectra: [] } : null, note: 'Embedded JCAMP-DX block' };
-    }
-    const hint = sc.params ? ` It contains a ${sc.params.get('NUC1') || ''} experiment (${sc.params.get('PULPROG') || '?'}, ${Number(sc.params.get('SFO1') || 0).toFixed(1)} MHz), but the spectrum itself is stored in Mnova's private binary format.` : '';
-    throw new Error(`Cannot read the spectrum in “${baseName(path)}” – .mnova is a closed Mestrelab format.${hint} In Mnova use File ▸ Save As ▸ JCAMP-DX (and/or NMReDATA) next to the .mnova file with the same name; ChemSpec then opens the .mnova automatically. Even better: keep the original Bruker folder in the vault.`);
+    // 3. / 4. embedded text
+    const sc = scanMnova(buf);
+    const mols = [...new Set(sc.molfiles)];
+    if (!nmr && mols.length === 1) nmr = { mol: safeMol(mols[0]), molfile: mols[0], solvent: '', spectra: [] };
+    if (sc.jcamp.length) return { specs: parseJcampAll(sc.jcamp.join('\n')), nmredata: nmr, note: 'JCAMP-DX stored in the document' };
+    if (sc.records.length) return { specs: [], nmredata: nmr, records: sc.records, note: 'original Bruker data' };
+    if (nmr?.spectra.length) return { specs: [], nmredata: nmr, note: `from the export ${used.join(', ')}` };
+    throw new Error(`No readable spectrum found in “${baseName(path)}”. ChemSpec reads .mnova documents that came from Bruker data. For others, save a JCAMP-DX file with the same name next to it (Mnova: File ▸ Save as ▸ JCAMP-DX).`);
 }
 
 function safeMol(m: string): Mol | null { try { return parseMolfile(m); } catch { return null; } }

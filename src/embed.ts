@@ -3,9 +3,9 @@
 // ─────────────────────────────────────────────────────────────
 import { Menu, Notice, setIcon } from 'obsidian';
 import type ChemSpecPlugin from './main';
-import { KIND_LABEL, SpecDoc } from './types';
-import { Tool, TOOL_INFO, Viewer } from './viewer';
-import { isNMR } from './scene';
+import { KIND_LABEL, nmrLabel, SpecDoc } from './types';
+import { Viewer } from './viewer';
+import { OVERLAY_COLORS, isNMR } from './scene';
 import { nmrReport, peakReport } from './docio';
 import { download, safeName } from './workspace';
 import { makeStructure } from './analysis';
@@ -19,7 +19,7 @@ export class SpectrumCard {
     private body: HTMLElement;
     viewer: Viewer | null = null;
     private docs: SpecDoc[] = [];
-    private toolBtns = new Map<Tool, HTMLElement>();
+    private page = -1;   // -1: all spectra together
     private saveBtn: HTMLElement | null = null;
 
     constructor(parent: HTMLElement, private plugin: ChemSpecPlugin, private opts: CardOptions = {}) {
@@ -46,7 +46,7 @@ export class SpectrumCard {
 
     show(docs: SpecDoc[]) {
         if (!docs.length) { this.error('Nothing to display'); return; }
-        this.docs = docs; const doc = docs[0];
+        this.docs = docs;
         this.body.empty();
         const v = new Viewer(this.body, {
             settings: this.plugin.settings,
@@ -58,11 +58,21 @@ export class SpectrumCard {
         this.viewer = v;
         if (this.opts.stack) v.flags.stack = this.opts.stack;
         if (this.opts.labels === false) v.flags.peakLabels = false;
-        v.setDoc(doc);
-        v.setOverlays(docs.slice(1));
+        docs.forEach((d, i) => { d.color = OVERLAY_COLORS[(i + OVERLAY_COLORS.length - 1) % OVERLAY_COLORS.length]; });
+        // a file with several spectra of one kind opens as a stack; mixed ones open on the first
+        const same = docs.every((d) => d.spec.kind === docs[0].spec.kind && d.spec.nucleus === docs[0].spec.nucleus);
+        this.setPage(this.opts.stack || (same && docs.length <= 8) ? -1 : 0);
         if (this.opts.range) v.setRange(this.opts.range[0], this.opts.range[1]);
-        this.buildHead();
+        if (this.opts.range) window.requestAnimationFrame(() => v.fitY());
         this.refresh();
+    }
+
+    /** Show one spectrum, or all of them together (-1). */
+    private setPage(i: number) {
+        const v = this.viewer; if (!v) return;
+        this.page = i; v.setDoc(this.docs[Math.max(0, i)]);
+        v.setOverlays(i < 0 ? this.docs.slice(1) : []);
+        this.buildHead(); this.refresh();
     }
 
     destroy() { this.viewer?.destroy(); }
@@ -94,28 +104,19 @@ export class SpectrumCard {
         const h = this.head; h.empty(); const v = this.viewer; if (!v) return;
         const d = v.doc; const s = d.spec;
         const t = h.createDiv({ cls: 'cs-card-title' });
-        t.createSpan({ cls: `cs-badge kind-${s.kind.toLowerCase()}`, text: KIND_LABEL[s.kind] + (isNMR(d) && s.nucleus ? ` ${s.nucleus}` : '') });
-        t.createSpan({ cls: 'cs-card-name', text: this.docs.length > 1 ? `${s.title} + ${this.docs.length - 1}` : s.title });
-        if (isNMR(d)) t.createSpan({ cls: 'cs-muted cs-card-meta', text: `${(s.sf || 0).toFixed(0)} MHz · ${s.solvent || ''}` });
+        if (this.docs.length > 1) {
+            const sel = t.createEl('select', { cls: 'dropdown cs-page', attr: { 'aria-label': `${this.docs.length} spectra` } });
+            sel.createEl('option', { text: `All ${this.docs.length} spectra`, value: '-1' });
+            this.docs.forEach((q, i) => sel.createEl('option', { text: `${i + 1}. ${q.spec.title}`, value: String(i) }));
+            sel.value = String(this.page); sel.onchange = () => this.setPage(parseInt(sel.value));
+        } else t.createSpan({ cls: 'cs-card-name', text: s.title });
+        t.createSpan({ cls: 'cs-muted cs-card-meta', text: isNMR(d) ? nmrLabel(s) + (s.stick ? ' · peak list only' : '') : KIND_LABEL[s.kind] });
         const tools = h.createDiv({ cls: 'cs-card-tools' });
-        const list: Tool[] = isNMR(d) ? ['zoom', 'pan', 'peak', 'integrate', 'multiplet'] : ['zoom', 'pan', 'peak'];
-        this.toolBtns.clear();
-        for (const tl of list) {
-            const b = tools.createDiv({ cls: 'cs-tb-btn', attr: { 'aria-label': TOOL_INFO[tl].label } });
-            setIcon(b, TOOL_INFO[tl].icon); b.onclick = () => { v.setTool(tl); this.refresh(); };
-            this.toolBtns.set(tl, b);
-        }
-        tools.createDiv({ cls: 'cs-tb-sep' });
-        const full = tools.createDiv({ cls: 'cs-tb-btn', attr: { 'aria-label': 'Default view' } }); setIcon(full, 'maximize-2'); full.onclick = () => v.resetView();
-        const undo = tools.createDiv({ cls: 'cs-tb-btn', attr: { 'aria-label': 'Undo' } }); setIcon(undo, 'undo-2'); undo.onclick = () => v.undo();
-        const more = tools.createDiv({ cls: 'cs-tb-btn', attr: { 'aria-label': 'More' } }); setIcon(more, 'more-horizontal');
-        more.onclick = (e) => { const m = new Menu(); this.moreItems(m); m.showAtMouseEvent(e); };
-        if (isNMR(d) && (d.saveTarget || d.spec.source)) {
-            this.saveBtn = tools.createDiv({ cls: 'cs-tb-btn cs-save', attr: { 'aria-label': 'Save processing (.nmr)' } }); setIcon(this.saveBtn, 'save');
-            this.saveBtn.onclick = () => void this.save();
-        }
-        const open = tools.createDiv({ cls: 'cs-tb-btn', attr: { 'aria-label': 'Open in ChemSpec workspace' } }); setIcon(open, 'external-link');
-        open.onclick = () => void this.plugin.openInWorkspace(this.docs);
+        const b = (icon: string, label: string, fn: (e: MouseEvent) => void, cls = '') => { const e = tools.createDiv({ cls: 'cs-tb-btn ' + cls, attr: { 'aria-label': label } }); setIcon(e, icon); e.onclick = fn; return e; };
+        b('maximize-2', 'Default view', () => v.resetView());
+        this.saveBtn = isNMR(d) && !s.stick && (d.saveTarget || s.source) ? b('save', 'Save changes (.nmr)', () => void this.save(), 'cs-save') : null;
+        b('more-horizontal', 'Tools and options', (e) => { const m = new Menu(); v.toolItems(m); m.addSeparator(); this.moreItems(m); m.showAtMouseEvent(e); });
+        b('external-link', 'Open in ChemSpec', () => void this.plugin.openInWorkspace(this.page < 0 ? this.docs : [d]));
     }
 
     private async save() {
@@ -126,9 +127,10 @@ export class SpectrumCard {
 
     private moreItems(m: Menu) {
         const v = this.viewer; if (!v) return; const d = v.doc; const n = isNMR(d);
-        m.addItem((i) => i.setTitle('Auto peak picking').setIcon('wand-2').onClick(() => v.autoPeaks()));
+        m.addItem((i) => i.setTitle('Analyse').setIcon('wand-2').onClick(() => v.analyze()));
+        m.addItem((i) => i.setTitle('Auto peak picking').setIcon('mountain').onClick(() => v.autoPeaks()));
         if (n) {
-            m.addItem((i) => i.setTitle('Auto multiplet analysis').setIcon('wand-2').onClick(() => v.autoMultiplets()));
+            m.addItem((i) => i.setTitle('Auto multiplet analysis').setIcon('brackets').onClick(() => v.autoMultiplets()));
             m.addItem((i) => i.setTitle('Auto integration').setIcon('sigma').onClick(() => v.autoIntegrate()));
             m.addItem((i) => i.setTitle('Auto phase').setIcon('rotate-cw').onClick(() => v.autoPhase()));
             m.addItem((i) => i.setTitle('Baseline correction').setIcon('activity').setChecked(!!d.proc.baseline).onClick(() => v.setProc({ baseline: d.proc.baseline ? 0 : 3 })));
@@ -162,7 +164,6 @@ export class SpectrumCard {
 
     private refresh() {
         const v = this.viewer; if (!v) return;
-        for (const [t, b] of this.toolBtns) b.toggleClass('is-active', v.tool === t);
         if (this.saveBtn) this.saveBtn.toggleClass('is-dirty', v.doc.dirty);
     }
 }

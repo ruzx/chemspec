@@ -7,9 +7,15 @@ An offline spectroscopy **workspace** for Obsidian: open, process, analyse and r
 
 ## Features
 
-**Workspace.** Menu bar, toolbar, document browser and tabbed analysis panels (Processing, Peaks, Integrals, Multiplets, Parameters). Open several spectra, stack or superimpose them, undo/redo every edit.
+**Workspace.** One toolbar, a list of open spectra and one side panel with four tabs (Signals, Process, Structure, Info). **Analyse** does the usual steps in one click: reference, find the signals, measure couplings and count protons. Open several spectra, stack or superimpose them, undo and redo every edit.
 
-**NMR processing.** Bruker raw FID (Fourier transform, apodisation, zero filling, digital-filter correction) or processed 1r/1i; phase correction (PH0/PH1, automatic ACME, mouse phasing); polynomial baseline; solvent referencing for 12 common solvents.
+![Stacked spectra](docs/workspace-overlay.png)
+
+**Files with several spectra.** A JCAMP-DX file or `.mnova` document with several spectra opens completely, as a stack. In a note, `![[file.jdx]]` shows all of them with a picker and `![[file.jdx#2]]` shows only the second.
+
+**MestReNova documents, view only.** ChemSpec never edits or writes `.mnova`. It reads the acquisition parameters, the peak list and the location of the original data, and then draws the spectrum from your own Bruker folder. If that folder cannot be reached, the stored peak list is shown as sticks. Add your data folder under Settings ▸ NMR data folders. The packed trace inside the document is not decoded. ChemSpec is not affiliated with or endorsed by Mestrelab Research.
+
+**NMR processing.** Bruker raw FID (Fourier transform, apodisation, zero filling, digital-filter correction) or processed 1r/1i; phase correction (PH0/PH1, automatic ACME, mouse phasing); polynomial baseline; automatic referencing to TMS or the residual solvent signal. If no signal is clear enough, the axis is left as recorded.
 
 **Analysis.** Automatic peak picking, integration and multiplet analysis (s, d, t, q, p, hept, dd, dt, td, ddd) with *J* values, editable tables and a one-click ACS-style report line. CV: E<sub>pa</sub>/E<sub>pc</sub>, E<sub>½</sub>, ΔE<sub>p</sub>, Fc⁺/Fc referencing.
 
@@ -27,14 +33,14 @@ An offline spectroscopy **workspace** for Obsidian: open, process, analyse and r
 
 | Technique | Formats |
 | --- | --- |
-| NMR | Bruker folders, Varian/Agilent VnmrJ (beta), JCAMP-DX (incl. compressed and NTUPLES), NMReDATA, `.mnova` (via a JCAMP-DX/NMReDATA export or raw data inside), ChemSpec `.nmr` |
+| NMR | Bruker folders, Varian/Agilent VnmrJ (beta), JCAMP-DX (incl. compressed, NTUPLES and several spectra per file), NMReDATA, `.mnova` (view only, see above), ChemSpec `.nmr` |
 | IR / Raman / UV-Vis / XRD | JCAMP-DX, Thermo Galactic `.spc`, CSV/TSV/TXT/XY |
 | MS | JCAMP peak table, CSV |
 | CV | CH Instruments, Metrohm Nova, generic delimited exports |
 
 ## Usage
 
-Click the ribbon icon or run **ChemSpec: Open workspace**, then **File ▸ Open from vault** (`Ctrl/Cmd+O`), drag files in, or right-click a file or folder → **Open in ChemSpec**.
+Click the ribbon icon or run **ChemSpec: Open workspace**, then **Open** (`Ctrl/Cmd+O`), drag files in, or right-click a file or folder → **Open in ChemSpec**.
 
 Embed a spectrum as an interactive card: `![[compound_1.nmr]]`, `![[ir.jdx]]`, `![[cv.csv]]`.
 
@@ -42,7 +48,7 @@ Code blocks:
 
 ````markdown
 ```nmr
-Lab/NMR/RS-235/10
+Lab/NMR/EXP-012/10
 smiles: CCOC(=O)c1ccc(C)cc1
 assign: yes
 predict: yes
@@ -69,6 +75,10 @@ Keys: `Z` `P` `C` zoom · pan · cursor; `K` `I` `M` peaks · integrals · multi
 **Manual:** download `main.js`, `manifest.json` and `styles.css` from [Releases](https://github.com/ruzx/chemspec/releases) into `<vault>/.obsidian/plugins/chemspec/`.
 
 **Build:** `npm ci && npm run build`
+
+## Files outside the vault
+
+On desktop, ChemSpec can read (never write) NMR data outside the vault: the original Bruker folder recorded in an `.mnova` document you open, and the folders you list under Settings ▸ NMR data folders. A network location recorded in a document is only contacted when you have allowed it. Nothing is sent anywhere.
 
 ## Citing
 
